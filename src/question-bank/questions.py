@@ -47,6 +47,7 @@ Q=[
 ("Process 10K monthly uploads (payslips, IDs, references) and flag inconsistencies","agent","m","Common","igo","Document AI pipeline, validation, human review, provider downtime","#design-doc-extraction"),
 ("Send billing info to insurers automatically from doctors' patient notes","agent","h","Common","igo","Extraction, compliance, human approval, audit trail",None),
 ("Design a hospital voice assistant","agent","h","Common","fg","Speech pipeline latency, noise, privacy, domain vocabulary","#design-voice-agent"),
+("Explain how an LLM generates text. What does the next-token distribution look like, and why isn't output deterministic even at temperature 0?","infra","m","Common",None,"Logits and softmax, sampling settings, floating point and batch invariance, designing for variance","#how-llms-work"),
 ("Design an inference batching system","infra","h","Anthropic","aced","Batch formation, response routing, failover, overload","#design-inference-batching"),
 ("Review a junior engineer's inference batching design","infra","h","Anthropic","igo","Spot failure modes, deadlines, backpressure, partial failures","#design-inference-batching"),
 ("Design a high-concurrency LLM inference service","infra","h","Anthropic","pha","Continuous batching, KV memory, routing, autoscaling","#inference-serving"),

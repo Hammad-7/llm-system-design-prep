@@ -1,0 +1,265 @@
+<section class="page" id="p-how-llms-work" data-title="How LLMs Work" data-kw="how llms work how do llms work transformer next token prediction probability distribution logits softmax vocabulary tokenizer bpe embeddings attention mlp autoregressive temperature top-k top-p nucleus min-p greedy beam search sampling seed logprobs log probabilities entropy perplexity calibration pretraining post-training sft rlhf chat template non-deterministic nondeterministic nondeterminism deterministic temperature 0 reproducible batch invariance floating point bf16 bfloat16 moe constrained decoding structured outputs hallucination">
+<div class="banner" style="--banner:#9cc58a" data-bt="How LLMs Work" data-bs="one token at a time"></div>
+<p class="eyebrow">LLM System Design · Core Concepts</p>
+<h1>How LLMs Work</h1>
+<p class="lead">What happens between a prompt and a reply: tokens go in, a probability distribution over the next token comes out, a sampler picks one, and the loop repeats. What that distribution looks like on a real model, every setting that reshapes it, and the full answer to why the same prompt gives different outputs, even at temperature 0.</p>
+<hr class="sep">
+
+<p>"How does an LLM actually work?", "Why isn't it deterministic?" and "What does the next-token distribution look like?" come up as warm-up questions, and as follow-ups the moment you say "temperature 0" or "LLM-as-judge" in a design. They catch people out because everyone uses LLMs and few have looked inside the loop. The interviewer isn't after the calculus of attention. They want to see that you hold the right mental model, because every practical decision (caching, evals, structured output, retries, reproducibility) follows from it.</p>
+<p>That model has three parts: a <strong>function</strong> from tokens to a probability distribution, a <strong>sampling loop</strong> around it, and a <strong>serving system</strong> that runs it in batches with floating-point arithmetic. The numbers on this page come from running a small open model, Qwen2.5-0.5B, so you can quote real distributions rather than made-up ones.</p>
+
+<div class="callout"><span class="ci"></span><span class="ct">The 30-second answer</span>
+<p>An LLM is a neural network that reads a sequence of tokens and outputs a score, called a <strong>logit</strong>, for every token in its vocabulary. Softmax turns those scores into a <strong>probability distribution for the next token</strong>. Generation is a loop: compute the distribution, pick one token, append it, repeat until an end token or a length limit. Pretraining shaped that distribution to predict real text; post-training shaped it to be a helpful assistant.</p>
+<p>Outputs vary for two reasons. <strong>By design</strong>, we usually <em>sample</em> from the distribution instead of always taking the top token, and one different token early on changes everything after it. And <strong>even with greedy decoding</strong>, serving isn't bitwise reproducible: floating-point addition isn't associative, and the arithmetic your request gets depends on how many other requests the server batched it with, which depends on load.</p></div>
+
+<h2>The generation loop</h2>
+<figure class="dg" data-diagram="how-llms-work-loop"></figure>
+<pre><code>tokens = tokenize(prompt)
+while True:
+    logits = model(tokens)[-1]             <span class="c">// one score per vocab entry (151,936)</span>
+    logits = apply_rules(logits)           <span class="c">// penalties, logit bias, JSON-schema mask</span>
+    probs  = softmax(logits / temperature) <span class="c">// scores → probabilities summing to 1</span>
+    probs  = truncate(probs, top_k, top_p) <span class="c">// drop the unlikely tail, renormalize</span>
+    next   = sample(probs, rng)            <span class="c">// <span class="k">the only step meant to be random</span></span>
+    if next == END_OF_TURN or len(output) == max_tokens: break
+    tokens.append(next); stream(detokenize(next))</code></pre>
+<p>Two things to notice. First, the model is called once per output token, and each call sees everything generated so far. This is what <strong>autoregressive</strong> means, and it is why output tokens are slow and why the <a href="#inference-serving">KV cache</a> exists (so each call doesn't recompute the whole prefix). Second, the model itself is a deterministic function: the same tokens produce the same logits, on the same hardware with the same batch. All the intended randomness lives in one line, the <code>sample</code> call.</p>
+
+<h2>Step 1: text becomes tokens</h2>
+<p>A tokenizer (usually byte-pair encoding, BPE) splits text into pieces from a fixed vocabulary and maps each piece to an integer ID. Here is Qwen2.5's tokenizer on one sentence:</p>
+<pre><code>"Tokenization isn't magic: strawberry, 1234567, and naïve café."
+
+Token | ization | ␣isn | 't | ␣magic | : | ␣strawberry | , | ␣ | 1 | 2 | 3 | 4 | 5 | 6 | 7 | , | ␣and | ␣naï | ve | ␣café | .
+<span class="c">// 22 tokens. ␣ marks a leading space, which is part of the token.</span></code></pre>
+<ul>
+<li><strong>The model never sees letters.</strong> <code>␣strawberry</code> is a single ID, which is why counting the r's in it is surprisingly hard for an LLM.</li>
+<li><strong>Numbers are tokenized oddly.</strong> Qwen splits digits one per token; other tokenizers group them in chunks of up to three. Arithmetic quality depends on it.</li>
+<li><strong>Spaces and case matter.</strong> <code>␣Paris</code>, <code>Paris</code> and <code>␣PAR</code> are different tokens, so the probability of "Paris" is spread over several entries.</li>
+</ul>
+<div class="tbl"><table>
+<thead><tr><th>Tokenizer</th><th class="num">Vocabulary size</th></tr></thead>
+<tbody>
+<tr><td>GPT-2</td><td class="num">50,257</td></tr>
+<tr><td>Llama 3</td><td class="num">128,256</td></tr>
+<tr><td>Qwen2.5 (151,643 regular + 22 control tokens; the output layer is padded)</td><td class="num">151,936 logits</td></tr>
+<tr><td>OpenAI o200k_base (GPT-4o and later)</td><td class="num">≈ 200K</td></tr>
+<tr><td>Gemma 3</td><td class="num">262,144</td></tr>
+</tbody></table></div>
+<p class="src">Sources: model configs on Hugging Face, the <a href="https://arxiv.org/abs/2407.21783">Llama 3</a>, <a href="https://arxiv.org/abs/2412.15115">Qwen2.5</a> and <a href="https://arxiv.org/abs/2503.19786">Gemma 3</a> reports, and <a href="https://github.com/openai/tiktoken">tiktoken</a>. Token-count rules of thumb for cost and latency are in <a href="#numbers-to-know">Numbers to Know</a>.</p>
+
+<h2>Step 2: inside the transformer</h2>
+<p>You need this at the level of "what each part does", not the math. Each token ID looks up a vector of <code>d_model</code> numbers (896 for Qwen2.5-0.5B, 8,192 for Llama 3 70B). The vectors then pass through a stack of identical blocks (24 in Qwen2.5-0.5B, 80 in Llama 3 70B). Each block adds its result to a running vector per position (the "residual stream"):</p>
+<ul>
+<li><strong>Attention</strong> lets each position read from earlier positions. Each position emits a query; it is compared with every earlier position's key, the similarities go through a softmax to become weights, and the position takes the weighted sum of those positions' values: <code>softmax(QKᵀ / √d + causal_mask) · V</code> (<a href="https://arxiv.org/abs/1706.03762">Vaswani et al., 2017</a>). The <strong>causal mask</strong> stops a position from looking ahead, which is what makes generation left to right and lets earlier keys and values be cached.</li>
+<li><strong>The MLP</strong> transforms each position independently. It holds most of the parameters, and interpretability work suggests it is where much of the model's stored knowledge lives.</li>
+<li><strong>Position</strong> is injected through rotary position embeddings (RoPE) in most current open models, so attention knows which token came first.</li>
+</ul>
+<p>After the last block, the vector at the <em>final</em> position is multiplied by the output matrix (<code>d_model × vocabulary</code>) to produce the logits. The whole pass is matrix multiplications and sums: many billions of multiply-adds per token for a large model, which matters for the non-determinism story below.</p>
+
+<h2>What the next-token distribution looks like</h2>
+<p>The output of one forward pass is a vector of logits, one real number per vocabulary entry: 151,936 numbers for Qwen2.5. Softmax turns them into probabilities:</p>
+<pre><code>p_i = exp(z_i / T) / Σ_j exp(z_j / T)          <span class="c">// T = temperature, 1 by default</span>
+
+P(whole response) = Π_t P(token_t | all tokens before t)     <span class="c">// chain rule: a response's log-prob is the sum of its tokens' log-probs</span></code></pre>
+<p>So the distribution is a <strong>categorical distribution over the whole vocabulary</strong>: one bar per token, every bar above zero, all bars summing to 1. Only differences between logits matter (adding a constant to all of them changes nothing). Its shape changes at every step. Here is the same model on four prompts:</p>
+<div class="tbl"><table>
+<thead><tr><th>Prompt</th><th>Most likely next tokens</th><th class="num">Entropy</th><th class="num">Tokens holding 90% of the probability</th></tr></thead>
+<tbody>
+<tr><td><code>import numpy as</code></td><td><code>␣np</code> 99.7%</td><td class="num">0.05 bits</td><td class="num">1</td></tr>
+<tr><td><code>The best way to learn programming is</code></td><td><code>␣to</code> 69.6%, <code>␣by</code> 14.0%, <code>␣through</code> 5.8%</td><td class="num">2.2 bits</td><td class="num">4</td></tr>
+<tr><td><code>The capital of France is</code></td><td><code>␣Paris</code> 31.6%, <code>␣______</code> 11.5%, <code>␣____</code> 6.4%</td><td class="num">4.7 bits</td><td class="num">37</td></tr>
+<tr><td><code>Once upon a time, there was a</code></td><td><code>␣little</code> 5.9%, <code>␣young</code> 5.4%, <code>␣farmer</code> 4.6%</td><td class="num">8.0 bits</td><td class="num">562</td></tr>
+</tbody></table></div>
+<p class="src">Measured with Qwen2.5-0.5B (base model), FP32, temperature 1, over all 151,936 logits. Entropy of <em>b</em> bits ≈ as uncertain as a uniform choice among 2<sup><em>b</em></sup> tokens.</p>
+<p>What to take from it:</p>
+<ol>
+<li><strong>The shape depends on the context.</strong> Where the text is forced (code idioms, the end of a well-known phrase), the distribution is close to one-hot. Where many continuations are reasonable, it is flat.</li>
+<li><strong>The tail is long and collectively heavy.</strong> For "Once upon a time, there was a", the 40 most likely tokens hold only 57% of the probability; the remaining ~151,900 entries hold 43%. Covering 99% takes 4,648 tokens. Each tail token is individually unlikely, but sampling from the tail at every step adds up to nonsense, which is why top-p and similar truncation exist.</li>
+<li><strong>A base model predicts the internet, not the answer.</strong> It gives <code>␣Paris</code> only 31.6% and the fill-in-the-blank <code>␣______</code> 11.5%, because "The capital of France is ______" is common in quizzes and worksheets. The instruct version of the same model, asked "What is the capital of France?" in its chat format, puts 86.8% on <code>The</code> (as in "The capital of France is Paris") and has about 1 bit of entropy. Post-training makes distributions much sharper.</li>
+<li><strong>Sharper is not the same as calibrated.</strong> OpenAI reported that GPT-4's pretrained model was well calibrated (its probabilities matched how often it was right), and that post-training reduced calibration: expected calibration error on an MMLU subset went from 0.007 to 0.074 (<a href="https://arxiv.org/abs/2303.08774">GPT-4 Technical Report</a>, Figure 8). Treat a chat model's token probabilities as a signal, not as a confidence you can quote.</li>
+</ol>
+
+<div class="chart" data-chart="next-token-playground"><h5>Next-token playground: real logits from Qwen2.5-0.5B</h5><p class="sub">Pick a prompt, then move the sliders. The model's top 40 logits are exact; the other ~151,900 are stored as a histogram, so temperature is applied to the whole vocabulary. Sampling runs in your browser.</p></div>
+<p>Things to try: set temperature to 0 (one bar, always the same answer); raise it to 2 on "The best way to learn programming is" and watch the "all other entries" bar take over; set top-p to 0.9 and compare how many tokens survive on <code>import numpy as</code> (1) versus "Once upon a time" (hundreds).</p>
+
+<h2>Decoding: turning a distribution into text</h2>
+<p>Decoding (or sampling) settings reshape the distribution before one token is drawn. They are applied to logits in a fixed order. In vLLM: logit bias → repetition, frequency and presence penalties → temperature → min-p → top-k/top-p → sample. Hugging Face transformers applies min-p <em>after</em> top-k and top-p, so the same settings can behave slightly differently across engines.</p>
+
+<h3>Temperature</h3>
+<p>Divide every logit by <em>T</em> before the softmax. <em>T</em> &lt; 1 widens the gaps between logits, so the top tokens gain probability; <em>T</em> &gt; 1 shrinks the gaps, so probability flows into the tail; <em>T</em> → 0 becomes greedy decoding (always the top token). Real numbers for "The best way to learn programming is", computed over the full vocabulary:</p>
+<div class="tbl"><table>
+<thead><tr><th>Next token</th><th class="num">T = 0.5</th><th class="num">T = 1.0</th><th class="num">T = 1.5</th><th class="num">T = 2.0</th></tr></thead>
+<tbody>
+<tr><td><code>␣to</code></td><td class="num">95.5%</td><td class="num">69.6%</td><td class="num">24.2%</td><td class="num">4.8%</td></tr>
+<tr><td><code>␣by</code></td><td class="num">3.8%</td><td class="num">14.0%</td><td class="num">8.3%</td><td class="num">2.1%</td></tr>
+<tr><td><code>␣through</code></td><td class="num">0.7%</td><td class="num">5.8%</td><td class="num">4.6%</td><td class="num">1.4%</td></tr>
+<tr><td>All other 151,933 entries</td><td class="num">0.04%</td><td class="num">10.6%</td><td class="num">62.9%</td><td class="num">91.7%</td></tr>
+</tbody></table></div>
+<div class="chart" data-chart="temperature-tail"><h5>High temperature moves probability into the junk</h5><p class="sub">Share of probability outside the three most likely tokens for "The best way to learn programming is" (Qwen2.5-0.5B). Each of the ~152K tail tokens gains a little, and together they dominate.</p></div>
+<p>That is why turning the temperature well above 1 "for creativity", without truncation, quickly produces garbage: with ~150,000 tail tokens, even a small boost to each one adds up.</p>
+
+<h3>Truncation: top-k, top-p, min-p</h3>
+<div class="tbl"><table>
+<thead><tr><th>Method</th><th>Keeps</th><th>Strength</th><th>Weakness</th></tr></thead>
+<tbody>
+<tr><td>Top-k</td><td>The <em>k</em> most likely tokens</td><td>Simple; hard cap on the tail</td><td>Ignores the shape: <em>k</em> = 40 is 39 too many for <code>import numpy as</code> and covers only 57% of the probability for "Once upon a time"</td></tr>
+<tr><td>Top-p (nucleus)</td><td>The smallest set whose probabilities add up to at least <em>p</em></td><td>Adapts to the shape: at <em>p</em> = 0.9 it keeps 1 token for numpy and 562 for the story</td><td>On flat distributions it still admits hundreds of weak candidates</td></tr>
+<tr><td>Min-p</td><td>Tokens with probability ≥ <em>min_p</em> × the top token's probability</td><td>Scales with the model's confidence; stays coherent at higher temperature</td><td>Newer; benefits are debated in follow-up work</td></tr>
+</tbody></table></div>
+<p class="src">Top-p: <a href="https://arxiv.org/abs/1904.09751">Holtzman et al., "The Curious Case of Neural Text Degeneration"</a> (ICLR 2020). Min-p: <a href="https://arxiv.org/abs/2407.01082">Nguyen et al.</a> (ICLR 2025); critique: <a href="https://arxiv.org/abs/2506.13681">Schaeffer et al., 2025</a>.</p>
+
+<h3>Greedy and beam search</h3>
+<p><strong>Greedy</strong> decoding takes the top token every time. It suits short, closed answers (a label, a yes/no, an extracted field), but on open-ended text it loops. The base model, decoded greedily from "My favorite food is", produced:</p>
+<pre><code>My favorite food is ________．____
+A. chicken
+B. chicken's
+C. chicken's
+D. chicken's
+答案:
+C．</code></pre>
+<p>It decided it was in a Chinese-language multiple-choice worksheet (答案 means "answer") and got stuck repeating itself. Holtzman et al. showed this is general: the most likely <em>sequence</em> is not the most human-like text. <strong>Beam search</strong> keeps the <em>B</em> best partial sequences by total log-probability. It is still used where there is one right output (translation, speech recognition) and rarely for chat.</p>
+
+<h3>Penalties, bias and constrained decoding</h3>
+<ul>
+<li><strong>Repetition, frequency and presence penalties</strong> lower the logits of tokens that already appeared, to fight loops.</li>
+<li><strong>Logit bias</strong> adds a fixed amount to chosen token IDs: ban a word, or force a choice between " Yes" and " No".</li>
+<li><strong>Constrained decoding</strong> is how structured outputs and JSON modes can <em>guarantee</em> valid output. At every step, a grammar or JSON-schema state machine works out which tokens could legally come next and sets every other logit to −∞ before sampling. The model can still pick a wrong value; it just can't break the format.</li>
+<li><strong>Stop conditions:</strong> the end-of-turn token, stop sequences, or <code>max_tokens</code>.</li>
+</ul>
+
+<h2>Why outputs aren't deterministic</h2>
+<p>This is the heart of the interview question, and the strong answer has three layers. Most candidates only give the first.</p>
+
+<h3>Layer 1: sampling (on purpose)</h3>
+<p>At temperature &gt; 0, the same distribution produces different draws. Because generation is autoregressive, one different token changes the context for every token after it, so outputs diverge completely. Four samples of the same model at temperature 1, prompt "My favorite food is":</p>
+<pre><code>…is sweet corn. I love its crunch and tidiness. Toni, my
+…is soup. I think my special soup is the One Walnut One Pot Soup
+…is coca cola\n\nWhat is the correctly punctuated version of this sentence
+…is:\nrunning\n\nThis is all lower case. Can you fix that?</code></pre>
+<p>The randomness comes from a pseudo-random number generator. Fix its seed and the draws repeat: re-running the last sample with the same seed on the same machine reproduced it exactly. But a seed only fixes the <em>draw</em>. It doesn't fix the <em>distribution</em> being drawn from, which brings us to layer 2.</p>
+
+<h3>Layer 2: floating-point arithmetic and batching (even at temperature 0)</h3>
+<p>Floating-point addition is not associative: the order you add numbers in changes the rounding.</p>
+<pre><code>(0.1 + 0.2) + 0.3  =  0.6000000000000001       <span class="c">// IEEE-754 double precision</span>
+0.1 + (0.2 + 0.3)  =  0.6</code></pre>
+<p>Doubles carry about 16 significant digits. Inference usually runs in bfloat16, which carries 2 to 3, so rounding differences are far larger. A forward pass adds up billions of products, and GPU kernels choose <em>how</em> to split those sums (tile sizes, split reductions, how attention is chunked) based on the shapes involved, including the batch size.</p>
+<p>The common explanation is "GPUs run threads in parallel, so the order is random." Thinking Machines Lab showed that this is mostly wrong for LLM inference. A typical forward pass contains no atomic adds and is run-to-run deterministic <em>for the same batch</em>. The real culprit is the lack of <strong>batch invariance</strong>: your request's numbers depend on how many other requests share its batch, and that depends on server load, which from your point of view is random (<a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">"Defeating Nondeterminism in LLM Inference", 2025</a>). Their experiment: 1,000 completions of "Tell me about Richard Feynman" at temperature 0 with Qwen3-235B produced 80 different texts. All of them agreed for the first 102 tokens; at token 103, 992 said "Queens, New York" and 8 said "New York City".</p>
+<div class="chart" data-chart="nondeterminism-unique"><h5>Same prompt, temperature 0, 1,000 runs</h5><p class="sub">Unique completions of "Tell me about Richard Feynman" (Qwen3-235B-A22B-Instruct-2507, 1,000 tokens each) on vLLM, with its default kernels versus batch-invariant kernels. Source: Thinking Machines Lab.</p></div>
+<p>You can reproduce the effect on a laptop. We ran Qwen2.5-0.5B on a laptop CPU:</p>
+<ul>
+<li>The same prompt run alone twice gave <strong>bit-identical</strong> logits.</li>
+<li>The same prompt run alone and then batched with other prompts (padded to a common length) gave logits that differed by up to <strong>0.00004</strong> in FP32 and <strong>0.25</strong> in bfloat16.</li>
+<li>With greedy decoding in bfloat16, "Once upon a time, there was a" produced the same 60 tokens alone and with one neighbor. Batched with three other prompts, it split at generated token 30:</li>
+</ul>
+<figure class="dg" data-diagram="how-llms-work-diverge"></figure>
+<p>A logit shift of 0.25 only matters when the top two candidates are close, and in long generations they often are. In "Once upon a time, there was a", <code>␣little</code> leads <code>␣young</code> by just 0.10 logits. Every near-tie is a chance for the argmax to flip, and after a flip the outputs diverge for the same reason sampled outputs do.</p>
+
+<h3>Layer 3: the serving system and the provider</h3>
+<ul>
+<li><strong>Different hardware and layouts.</strong> Your next request may land on a replica with a different GPU type, tensor-parallel layout, kernel library or engine version, each with its own reduction order.</li>
+<li><strong>Caching and chunking.</strong> Prefix caching and chunked prefill change how attention is split up; unless kernels are made invariant to that, a cached prefix can give slightly different numbers than a fresh one.</li>
+<li><strong>Mixture-of-experts routing.</strong> In MoE models where experts have capacity limits, which expert a token reaches can depend on the other tokens in the batch. This was a popular 2023 explanation for GPT-4's non-determinism (<a href="https://152334h.github.io/blog/non-determinism-in-gpt-4/">Chann, 2023</a>); it is a hypothesis, not a confirmed cause.</li>
+<li><strong>Silent changes.</strong> A model alias can move to a new snapshot, and providers change system prompts and safety layers. Pin model versions where the provider lets you.</li>
+<li><strong>Reasoning models</strong> sample hundreds or thousands of thinking tokens before the answer, so there are many more places for two runs to diverge before the final answer starts.</li>
+</ul>
+<div class="callout warn"><span class="ci w"></span><p><strong>On frontier hosted models, you often can't ask for temperature 0 at all.</strong> Claude models from Opus 4.7 on don't accept custom <code>temperature</code>, <code>top_p</code> or <code>top_k</code>, and Anthropic's API version <code>2026-10-21</code> rejects the parameters on every model. OpenAI's reasoning models reject <code>temperature</code>, <code>top_p</code> and <code>logprobs</code> (some accept them only at reasoning effort <code>none</code>), and OpenAI has deprecated its <code>seed</code> parameter. Gemini silently ignores <code>temperature</code>, <code>topP</code> and <code>topK</code> on Gemini 3.6 Flash and newer. Design as if outputs will vary, because they will.</p></div>
+
+<div class="tbl"><table>
+<thead><tr><th>Source of variation</th><th>Still there at temperature 0?</th><th>Who controls it</th><th>How to remove or contain it</th></tr></thead>
+<tbody>
+<tr><td>Sampling</td><td>No</td><td>You (where the API allows)</td><td>Greedy decoding, or a fixed seed on a fixed stack</td></tr>
+<tr><td>Batch-dependent kernels</td><td>Yes</td><td>Whoever runs the inference engine</td><td>Batch-invariant kernels (self-hosted), at some throughput cost</td></tr>
+<tr><td>Hardware, engine and caching differences</td><td>Yes</td><td>Provider / platform team</td><td>Pin hardware, engine version and settings (self-hosted only)</td></tr>
+<tr><td>MoE capacity routing</td><td>Yes, if present</td><td>Model architecture</td><td>Not controllable from outside</td></tr>
+<tr><td>Model or prompt updates</td><td>Yes</td><td>Provider</td><td>Pin model versions; re-run evals on every change</td></tr>
+</tbody></table></div>
+
+<h2>Designing for non-determinism</h2>
+<p>The system design version of the question: "Your pipeline must give the same answer every time for audit. How?"</p>
+<div class="sol bad"><span class="sl">Bad Solution</span><h5>Set temperature to 0 and assume it's deterministic</h5><p><span class="lbl">Challenges:</span> layers 2 and 3 above remain; many frontier models reject the parameter anyway; nothing in the design detects drift when it happens.</p></div>
+<div class="sol good"><span class="sl">Good Solution</span><h5>Generate once, store the result, constrain and validate</h5><p><span class="lbl">Approach:</span> treat the model's output as an event. Store it with the model version and prompt version, and never regenerate to "re-read" a past decision. Use structured outputs so the format can't vary, deterministic validators on the values, and an exact-match response cache keyed on the full request so identical inputs return the stored answer (<a href="#llm-caching">Caching for LLMs</a>). Pin model versions and run the eval suite before moving to a new one.</p><p><span class="lbl">Challenges:</span> a <em>new</em> input can still get a different answer than a near-identical one did yesterday; the cache only covers exact repeats.</p></div>
+<div class="sol great"><span class="sl">Great Solution</span><h5>Stabilize the answer, and buy bitwise determinism only where it's required</h5><p><span class="lbl">Approach:</span> for decisions, sample several times and take the majority (self-consistency, <a href="https://arxiv.org/abs/2203.11171">Wang et al., 2022</a>) or score candidates with a verifier, so the <em>answer</em> is stable even if the wording isn't. Where exact reproducibility is a hard requirement (regulated replay, matching inference to training in RL, debugging), self-host with batch-invariant kernels: vLLM's <code>VLLM_BATCH_INVARIANT=1</code> (beta) or SGLang's <code>--enable-deterministic-inference</code> with a fixed <code>sampling_seed</code>.</p><p><span class="lbl">Challenges:</span> voting multiplies cost; batch-invariant kernels are slower. For 1,000 sequences with Qwen3-8B on one GPU, Thinking Machines measured 26 s on default vLLM, 55 s with unoptimized batch-invariant kernels, and 42 s after improving the attention kernel.</p></div>
+<p>The same fact shapes the rest of the stack:</p>
+<ul>
+<li><strong>Evals:</strong> run each case several times and report the spread, not one score. Distinguish "passes at least once in <em>k</em> tries" (pass@k) from "passes every time" (pass^k) (<a href="#evaluation">Evaluation</a>).</li>
+<li><strong>Tests:</strong> assert properties (valid schema, required fields present, tests pass), never exact strings.</li>
+<li><strong>Durable workflows:</strong> record each model call's result and replay the recording, instead of calling the model again on retry or replay (<a href="#agents-tool-use">Agents, Tools &amp; MCP</a>).</li>
+<li><strong>Caching:</strong> exact-match response caches are safe for deterministic tasks (classification, extraction); for open-ended generation they change the product, because users expect variety.</li>
+</ul>
+
+<h2>Using token probabilities in a system</h2>
+<p>Some APIs return the log-probability of each generated token and of the top alternatives at each position: OpenAI (<code>logprobs</code>, with <code>top_logprobs</code> from 0 to 20; reasoning models reject it except at reasoning effort <code>none</code> on some models), Gemini (<code>responseLogprobs</code> and <code>logprobs</code>), and self-hosted engines such as vLLM and SGLang. Claude's Messages API does not return them. Where you have them:</p>
+<ul>
+<li><strong>Classifier confidence.</strong> Ask for a one-token label and read P(<code>␣Yes</code>) versus P(<code>␣No</code>) instead of parsing text. Then threshold: auto-accept above 0.95, send to a human below.</li>
+<li><strong>Routing and abstention.</strong> Escalate to a bigger model or a person when the answer's tokens have low probability.</li>
+<li><strong>Highlighting.</strong> Flag low-probability spans (names, numbers) for review in extraction tools.</li>
+<li><strong>Scoring.</strong> Rank candidate completions by average log-probability, or compute perplexity to filter training data.</li>
+</ul>
+<p>Calibrate before trusting them: as the GPT-4 report shows, post-training distorts probabilities, so map raw scores to observed accuracy on a labeled set.</p>
+
+<h2>Where the distribution comes from</h2>
+<h3>Pretraining: next-token prediction</h3>
+<p>The model reads trillions of tokens of text and, at every position, is penalized by <code>−log p(actual next token)</code> (cross-entropy loss). One forward pass trains every position in a sequence at once, because the causal mask stops each position from seeing its answer. Getting good at this objective requires learning grammar, facts, reasoning patterns and styles, because all of them help predict text. The result is a <strong>base model</strong> that continues documents. As the France example shows, it doesn't answer questions; it predicts what comes next on the web.</p>
+<h3>Post-training: from predictor to assistant</h3>
+<p>Supervised fine-tuning on example conversations teaches the assistant format; preference optimization (RLHF with a reward model, or DPO) and reinforcement learning on checkable tasks (math, code) push the distribution toward answers people rate highly and answers that are verifiably right. The side effect is the sharpening we measured: the chat model's first token is 87% one choice. See <a href="#fine-tuning">Fine-tuning &amp; Adaptation</a> for the methods.</p>
+<h3>Chat is still next-token prediction</h3>
+<p>There is no separate "chat mode" inside the model. The conversation is serialized into one token sequence with special tokens, and the model continues it. This is exactly what Qwen2.5-Instruct sees for one question:</p>
+<pre><code>&lt;|im_start|&gt;system
+You are Qwen, created by Alibaba Cloud. You are a helpful assistant.&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+What is the capital of France?&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant
+<span class="c">// the model predicts the next token from here, and the reply ends when it samples &lt;|im_end|&gt;</span></code></pre>
+<p>Tool calls, JSON output and "thinking" work the same way: they are tokens in a format the model was trained to produce and the harness knows how to parse. It also explains <strong>hallucination</strong>: the loop always produces a fluent distribution, and nothing in sampling checks facts. OpenAI argues that standard training and evaluation make it worse by rewarding a confident guess over "I don't know" (<a href="https://openai.com/index/why-language-models-hallucinate/">"Why language models hallucinate", 2025</a>). The system-level fixes are grounding, citations and abstention (<a href="#rag-deep-dive">RAG in Depth</a>).</p>
+
+<h2>Common misconceptions</h2>
+<div class="tbl"><table>
+<thead><tr><th>Claim</th><th>Reality</th></tr></thead>
+<tbody>
+<tr><td>"Temperature 0 makes it deterministic."</td><td>It removes sampling randomness only. Batching, hardware and model updates still change outputs, and many frontier APIs no longer accept the setting.</td></tr>
+<tr><td>"A seed makes it reproducible."</td><td>Only on the same model, hardware, software and batch composition. OpenAI described its seed as best-effort and has since deprecated it.</td></tr>
+<tr><td>"The model looks facts up."</td><td>Knowledge is stored in the weights. Nothing is looked up unless you add retrieval or tools.</td></tr>
+<tr><td>"It only thinks one token ahead."</td><td>It <em>outputs</em> one token at a time, but its internal state can plan ahead. Anthropic found Claude 3.5 Haiku choosing a rhyming word before writing the line that ends in it (<a href="https://transformer-circuits.pub/2025/attribution-graphs/biology.html">"On the Biology of a Large Language Model", 2025</a>).</td></tr>
+<tr><td>"Token probability = confidence."</td><td>Roughly true for base models; post-training distorts it. Calibrate on labeled data first.</td></tr>
+<tr><td>"Higher temperature = more creative."</td><td>It also means more errors, because the boost goes to ~150K tail tokens. Pair it with top-p or min-p.</td></tr>
+</tbody></table></div>
+
+<h2>How LLMs Work in Interviews</h2>
+<h3>When to bring it up</h3>
+<ul>
+<li><strong>When you choose sampling settings:</strong> "Extraction runs greedy with a JSON-schema constraint; brainstorming uses temperature 1 with top-p 0.95."</li>
+<li><strong>When you design evals or tests:</strong> "Outputs vary run to run, so each case runs five times and we track pass rate and variance."</li>
+<li><strong>When someone says "just set temperature 0":</strong> "That removes sampling, but batched serving still isn't bitwise reproducible, and our model doesn't accept temperature anyway, so we store outputs and validate them."</li>
+<li><strong>When you need a confidence score:</strong> "If the provider exposes logprobs, P(Yes) from a one-token answer is a cheap, calibratable confidence."</li>
+</ul>
+<h3>How to answer the three questions</h3>
+<ol>
+<li><strong>"How does an LLM work?"</strong> Draw the loop: tokens → transformer → logits → softmax → sample → append. Say one sentence each on pretraining (predict the next token over trillions of tokens) and post-training (turn the predictor into an assistant). Mention that chat is a formatted transcript the model continues.</li>
+<li><strong>"What does the distribution look like?"</strong> A categorical distribution over the whole vocabulary (100K–260K entries), produced by softmax over logits. Its shape changes every step: near one-hot when the text is forced (<code>import numpy as</code> → <code>␣np</code> 99.7%), long-tailed when it's open (top token 6%, hundreds of tokens to cover 90%). Temperature sharpens or flattens it; top-k and top-p cut the tail.</li>
+<li><strong>"Why isn't it deterministic?"</strong> Give all three layers: sampling by design; then floating-point non-associativity plus batch-dependent kernels, so the same prompt computes slightly different logits under different load, and a near-tie flips; then serving and provider effects (hardware, MoE routing, model updates). Close with the design consequence: store outputs, constrain formats, run evals multiple times, and self-host batch-invariant inference only where you truly need bit-for-bit reproducibility.</li>
+</ol>
+
+<h3>Common deep-dive questions</h3>
+<h4>Why does temperature 0 still give different outputs on a hosted API?</h4>
+<p>Greedy decoding removes the random draw, but not the variation in the logits. The server batches your request with others, kernels pick reduction strategies by batch shape, and bfloat16 rounding means a different batch gives slightly different logits. At a near-tie the argmax flips, and everything after it diverges. Mention the Thinking Machines result (80 unique completions out of 1,000) and that batch-invariant kernels fix it at a throughput cost.</p>
+<h4>What's the difference between temperature, top-k and top-p?</h4>
+<p>Temperature changes the shape of the whole distribution; top-k and top-p decide which tokens are allowed at all. Top-k uses a fixed count; top-p uses a fixed share of probability, so it adapts between confident and uncertain steps. Common practice is to tune temperature together with one truncation method, not all of them at once.</p>
+<h4>How can structured output guarantee valid JSON if generation is probabilistic?</h4>
+<p>Constrained decoding: before each sampling step, a grammar compiled from the schema masks every token that would make the output invalid (logit set to −∞). Validity is guaranteed; correctness of the values is not, so you still validate the content.</p>
+<h4>Why not always use greedy decoding?</h4>
+<p>On open-ended text greedy decoding tends to loop and sound flat (the worksheet example above). Products also often want variety, and techniques like self-consistency and best-of-n need several different samples. Greedy suits short, closed outputs.</p>
+<h4>How would you get a confidence score for an LLM classifier?</h4>
+<p>Constrain the output to one label token and read its probability from logprobs, then calibrate against labeled data. Without logprobs (for example on Claude), sample several times and use the agreement rate, or ask a separate judge, and calibrate that instead.</p>
+<h4>Does a mixture-of-experts model add non-determinism?</h4>
+<p>It can. If experts have token capacity limits, routing can depend on the rest of the batch. Without capacity limits, MoE behaves like any other model: deterministic for a fixed batch, but subject to the same batch-invariance problem.</p>
+
+<h2>Summary</h2>
+<ul>
+<li><strong>An LLM is a function from tokens to a next-token distribution</strong>, wrapped in a loop that samples one token, appends it and runs again.</li>
+<li><strong>The distribution is a softmax over ~100K–260K logits.</strong> It can be near one-hot or long-tailed, and its tail holds a lot of probability in total.</li>
+<li><strong>Decoding settings reshape it:</strong> temperature sharpens or flattens; top-k, top-p and min-p cut the tail; constrained decoding masks invalid tokens.</li>
+<li><strong>Non-determinism has three layers:</strong> sampling by design; floating-point rounding plus batch-dependent kernels (still there at temperature 0); and serving and provider effects.</li>
+<li><strong>Design for it:</strong> store outputs instead of regenerating, constrain and validate, run evals several times, and buy bitwise determinism (batch-invariant kernels) only where it's required.</li>
+</ul>
+<p>Next: see what the loop costs on real hardware in <a href="#inference-serving">Inference &amp; Serving</a>, and how to measure a system whose outputs vary in <a href="#evaluation">Evaluation</a>.</p>
+</section>

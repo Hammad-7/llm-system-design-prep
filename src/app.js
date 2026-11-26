@@ -1,7 +1,7 @@
 (function(){
 "use strict";
 var NS="http://www.w3.org/2000/svg";
-var ORDER=["introduction","how-to-prepare","delivery-framework","core-concepts","key-technologies","common-patterns","question-breakdowns","inference-serving","context-engineering","vector-search","rag-deep-dive","llm-caching","agents-tool-use","evaluation","guardrails-security","api-streaming","gateway-reliability","observability","fine-tuning","numbers-to-know","design-chatgpt","design-support-assistant","design-inference-batching","design-coding-agent","design-claude-code","design-code-completion","design-answer-engine","design-deep-research","design-llm-gateway","design-voice-agent","design-doc-extraction","design-repo-discovery","question-bank","resources"];
+var ORDER=["introduction","how-to-prepare","delivery-framework","core-concepts","key-technologies","common-patterns","question-breakdowns","how-llms-work","inference-serving","context-engineering","vector-search","rag-deep-dive","llm-caching","agents-tool-use","evaluation","guardrails-security","api-streaming","gateway-reliability","observability","fine-tuning","numbers-to-know","design-chatgpt","design-support-assistant","design-inference-batching","design-coding-agent","design-claude-code","design-code-completion","design-answer-engine","design-deep-research","design-llm-gateway","design-voice-agent","design-doc-extraction","design-repo-discovery","question-bank","resources"];
 function $(s,r){return (r||document).querySelector(s)}
 function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
 function el(tag,attrs,parent){var e=document.createElementNS(NS,tag);for(var k in attrs){if(attrs[k]!==undefined&&attrs[k]!==null)e.setAttribute(k,attrs[k])}if(parent)parent.appendChild(e);return e}
@@ -224,7 +224,79 @@ function scatterCurve(box,c){
   });
 }
 
+/* next-token playground: real top-40 logits plus a histogram of the other ~152K, re-softmaxed in the browser */
+function nextTokenPlayground(box){
+  var DATA=window.NEXT_TOKEN_DATA; if(!DATA||box.querySelector(".ntp"))return;
+  var SHOW=12, st={pi:0,T:1,k:0,p:1}, tally=null;
+  function H(tag,cls,parent,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;if(parent)parent.appendChild(e);return e}
+  function vis(t){return t.replace(/ /g,"␣").replace(/\n/g,"↵")||"∅"}
+  function pct(v){return v>=0.995?fmt(v*100,0)+"%":v>=0.0995?fmt(v*100,1)+"%":v>=0.000995?fmt(v*100,2)+"%":v>0?"<0.1%":"0%"}
+  var root=H("div","ntp",box);
+  var chips=H("div","ntp-prompts",root);
+  DATA.prompts.forEach(function(pr,i){var b=H("button","chip",chips,pr.p);b.type="button";b.setAttribute("aria-pressed",i===0);b.addEventListener("click",function(){st.pi=i;tally=null;$$(".chip",chips).forEach(function(c,j){c.setAttribute("aria-pressed",j===i)});pick.textContent="";draw()})});
+  var ctrl=H("div","ntp-ctrl",root);
+  function slider(label,min,max,step,val,key,show){var l=H("label","",ctrl);var top=H("span","",l);H("span","",top,label);var o=H("output","",top);
+    var inp=H("input","",l);inp.type="range";inp.min=min;inp.max=max;inp.step=step;inp.value=val;
+    inp.addEventListener("input",function(){st[key]=parseFloat(inp.value);tally=null;draw()});return function(){o.textContent=show(st[key])}}
+  var outs=[slider("Temperature",0,2,0.05,1,"T",function(v){return v===0?"0 (greedy)":fmt(v,2)}),
+    slider("Top-k",0,40,1,0,"k",function(v){return v===0?"off":String(v)}),
+    slider("Top-p",0.05,1,0.05,1,"p",function(v){return v>=1?"1.00 (off)":fmt(v,2)})];
+  var line=H("div","ntp-text",root);var ptxt=H("span","",line);var pick=H("mark","",line);pick.setAttribute("aria-live","polite");
+  var leg=H("div","ntp-leg",root);leg.innerHTML='<span><i class="lg-f"></i>after your settings</span><span><i class="lg-g"></i>model\'s raw probability (T = 1, no filtering)</span>';
+  var bars=H("div","ntp-bars",root), stats=H("div","ntp-stats",root);
+  var btns=H("div","ntp-btns",root);
+  var b1=H("button","btn",btns,"Sample next token"),b2=H("button","btn ghost",btns,"Sample 100 times"),b3=H("button","btn ghost",btns,"Reset");
+  [b1,b2,b3].forEach(function(b){b.type="button"});
+  var tl=H("div","ntp-tally",root);
+  function compute(T,k,p){
+    var pr=DATA.prompts[st.pi], toks=pr.t, bins=pr.b, zmax=toks[0][1], E=[];
+    toks.forEach(function(t,i){E.push({t:t[0],z:t[1],c:1,rank:i})});
+    for(var i=bins.length-1;i>=0;i--)E.push({tail:1,z:bins[i][0],c:bins[i][1]});
+    if(T===0){E.forEach(function(e,i){e.q=i===0?1:0;e.n=i===0?1:0});return E}
+    var Z=0;E.forEach(function(e){e.w=e.c*Math.exp((e.z-zmax)/T);Z+=e.w});
+    E.forEach(function(e){e.q=e.w/Z;e.n=e.c});
+    if(k>0){E.forEach(function(e,i){if(e.tail||i>=k){e.q=0;e.n=0}});}
+    var s=0;E.forEach(function(e){s+=e.q});E.forEach(function(e){e.q/=s});
+    if(p<1){var cum=0;E.forEach(function(e){if(cum>=p-1e-12){e.q=0;e.n=0;return}
+        if(e.tail&&cum+e.q>p){var per=e.q/e.c,need=Math.ceil((p-cum)/per);e.n=Math.min(e.c,need);e.q=per*e.n}
+        cum+=e.q});
+      s=0;E.forEach(function(e){s+=e.q});E.forEach(function(e){e.q/=s});}
+    return E;
+  }
+  var cur=null;
+  function draw(){
+    outs.forEach(function(f){f()});
+    var pr=DATA.prompts[st.pi]; ptxt.textContent=pr.p;
+    var raw=compute(1,0,1), E=compute(st.T,st.k,st.p); cur=E;
+    bars.innerHTML="";
+    function row(label,q,g,cut,tail){var r=H("div","ntp-row"+(cut?" cut":"")+(tail?" tail":""),bars);H("span","ntp-tok",r,label);
+      var b=H("span","ntp-bar",r);var gi=H("i","g",b);gi.style.width=Math.max(0.4,g*100)+"%";var fi=H("i","f",b);fi.style.width=(q*100)+"%";
+      H("span","ntp-val",r,cut?"cut":pct(q))}
+    for(var i=0;i<SHOW;i++)row(vis(E[i].t),E[i].q,raw[i].q,E[i].n===0,false);
+    var rq=0,rg=0;for(var j=SHOW;j<E.length;j++){rq+=E[j].q;rg+=raw[j].q}
+    row("all other "+fmt(DATA.V-SHOW)+" entries",rq,rg,rq===0,true);
+    var Hb=0,N=0;E.forEach(function(e){if(e.q>0&&e.n>0){var per=e.q/e.n;Hb-=e.q*Math.log2(per);N+=e.n}});
+    stats.innerHTML="Entropy <b>"+fmt(Hb,2)+" bits</b> · tokens that can still be picked: <b>"+fmt(N)+"</b>"+(N>1?" of "+fmt(DATA.V):"")+" · most likely: <b>"+vis(E[0].t)+" "+pct(E[0].q)+"</b>";
+    if(!tally)tl.textContent="";
+  }
+  function draw1(){var u=Math.random(),acc=0;for(var i=0;i<cur.length;i++){acc+=cur[i].q;if(u<acc&&cur[i].q>0)return cur[i]}for(var j=cur.length-1;j>=0;j--)if(cur[j].q>0)return cur[j]}
+  b1.addEventListener("click",function(){var e=draw1();pick.textContent=e.tail?" [a token from outside the top 40]":e.t.replace(/\n/g,"↵")});
+  b2.addEventListener("click",function(){var c={};for(var i=0;i<100;i++){var e=draw1();var key=e.tail?"outside the top 40":vis(e.t);c[key]=(c[key]||0)+1}
+    tally=Object.keys(c).sort(function(a,b){return c[b]-c[a]});
+    var shown=tally.slice(0,8).map(function(k2){return k2+" ×"+c[k2]});var rest=tally.length-8;
+    tl.textContent="100 draws: "+shown.join(" · ")+(rest>0?" · +"+rest+" other tokens":"")+(tally.length===1?"  (the same token every time)":"")});
+  b3.addEventListener("click",function(){st.T=1;st.k=0;st.p=1;tally=null;pick.textContent="";var ins=$$("input",ctrl);ins[0].value=1;ins[1].value=0;ins[2].value=1;draw()});
+  draw();
+}
+
 var CHARTS={
+  "next-token-playground":nextTokenPlayground,
+  "temperature-tail":function(box){barH(box,{aria:"Bar chart: for the prompt 'The best way to learn programming is', the share of probability outside the three most likely tokens is 0.04% at temperature 0.5, 0.9% at 0.7, 10.6% at 1.0, 40.0% at 1.3, 62.9% at 1.5 and 91.7% at 2.0.",
+    data:[{l:"T = 0.5",v:0.04},{l:"T = 0.7",v:0.86},{l:"T = 1.0 (the model as trained)",v:10.58},{l:"T = 1.3",v:39.98},{l:"T = 1.5",v:62.94},{l:"T = 2.0",v:91.7}],
+    max:100,ticks:5,tickFmt:function(v){return fmt(v)+"%"},valFmt:function(v){return v<0.1?"<0.1%":fmt(v,1)+"%"},left:220,highlight:2})},
+  "nondeterminism-unique":function(box){barH(box,{aria:"Bar chart: 1,000 temperature-0 completions of the same prompt produced 80 unique completions with default vLLM kernels and 1 with batch-invariant kernels.",
+    data:[{l:"Default vLLM kernels",v:80,n:"Most common completion: 78 of 1,000. First split at token 103."},{l:"Batch-invariant kernels",v:1,n:"All 1,000 completions identical"}],
+    max:100,ticks:5,valFmt:function(v){return fmt(v)+(v===1?" unique completion":" unique completions")},left:190,highlight:undefined})},
   "kv-capacity":function(box){barH(box,{aria:"Bar chart: concurrent sequences that fit in KV cache memory for Llama 3 70B on 8 H100s drops from 647 at 2K context to 10 at 128K context.",
     data:[{l:"2K tokens per sequence",v:647},{l:"4K tokens",v:323},{l:"8K tokens",v:161},{l:"32K tokens",v:40},{l:"128K tokens",v:10}],
     valFmt:function(v){return fmt(v)+" seqs"},left:190,max:700,ticks:7,highlight:undefined})},

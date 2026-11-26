@@ -64,7 +64,7 @@ Llama 3 8B (32 layers): ≈ <span class="k">128 KB per token</span></code></pre>
 <tr><td>Tensor / pipeline / expert parallelism</td><td>Split one model across GPUs by layer slices, layer groups, or experts</td><td>Serve models larger than one GPU; trade-off is interconnect traffic</td></tr>
 </tbody></table></div>
 
-<p class="src">Deep dive: <a href="#inference-serving">Inference &amp; Serving</a></p>
+<p class="src">Deep dive: <a href="#how-llms-work">How LLMs Work</a> (what the model outputs and why it varies) and <a href="#inference-serving">Inference &amp; Serving</a></p>
 <h2>Context engineering</h2>
 <p>The context window is a budget, not a bucket. Everything you put in it costs money and latency, and models get worse at using information as contexts grow and fill with noise. Anthropic frames the job as finding the smallest set of high-signal tokens that gets the desired behavior (<a href="https://www.anthropic.com/research/effective-context-engineering-for-ai-agents">Effective context engineering for AI agents</a>). A typical context contains:</p>
 <figure class="dg" data-diagram="context-budget"></figure>

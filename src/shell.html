@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LLM System Design Prep</title>
-<meta name="description" content="A free study guide for system design interviews about LLM-powered applications: concepts, patterns, in-depth concept pages, twelve worked examples and a 59-question bank.">
+<meta name="description" content="A free study guide for system design interviews about LLM-powered applications: concepts, patterns, in-depth concept pages, twelve worked examples and a 60-question bank.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="LLM System Design Prep">
-<meta property="og:description" content="A free study guide for system design interviews about LLM-powered applications: concepts, patterns, in-depth concept pages, twelve worked examples and a 59-question bank.">
+<meta property="og:description" content="A free study guide for system design interviews about LLM-powered applications: concepts, patterns, in-depth concept pages, twelve worked examples and a 60-question bank.">
 <meta name="twitter:card" content="summary">
 <meta name="google-site-verification" content="QjppQVr9rlSMkX013JvLey2Cv8x0jQ9dMCxetO4wtEo">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -209,6 +209,36 @@ figcaption{text-align:center;font-size:13px;color:var(--muted);margin-top:8px;li
 .chart .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--body);margin:2px 0 6px}
 .chart .legend span{display:inline-flex;align-items:center;gap:6px}
 .chart .legend i{width:14px;height:3px;border-radius:2px;display:inline-block}
+/* next-token playground */
+.ntp-prompts{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 14px}
+.ntp-ctrl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 20px;margin-bottom:14px}
+.ntp-ctrl label{display:flex;flex-direction:column;gap:2px;font-size:12.5px;color:var(--muted)}
+.ntp-ctrl label>span{display:flex;justify-content:space-between;gap:8px}
+.ntp-ctrl output{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.ntp-ctrl input[type=range]{width:100%;margin:4px 0 0;accent-color:var(--accent)}
+.ntp-text{font:14px/1.5 var(--font-mono);color:var(--ink);background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ntp-text mark{background:var(--accent-soft);color:var(--accent-ink);font-weight:600;border-radius:4px}
+.ntp-leg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted);margin:0 0 6px}
+.ntp-leg span{display:inline-flex;align-items:center;gap:6px}
+.ntp-leg i{display:inline-block;width:16px;height:9px;border-radius:2px}
+.ntp-leg .lg-f{background:var(--series-1)}
+.ntp-leg .lg-g{border:1px dashed var(--muted)}
+.ntp-row{display:grid;grid-template-columns:minmax(84px,170px) minmax(0,1fr) 54px;align-items:center;gap:10px;min-height:24px;font-size:12.5px}
+.ntp-tok{font-family:var(--font-mono);color:var(--ink);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ntp-bar{position:relative;height:13px}
+.ntp-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px}
+.ntp-bar .g{border:1px dashed var(--muted);opacity:.7}
+.ntp-bar .f{top:2px;bottom:2px;background:var(--series-1);transition:width .15s}
+.ntp-val{text-align:right;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.ntp-row.cut .ntp-tok{color:var(--muted);text-decoration:line-through}
+.ntp-row.cut .ntp-val{color:var(--muted);font-weight:400}
+.ntp-row.tail .ntp-tok{font-family:var(--font-body);color:var(--muted);text-decoration:none}
+.ntp-stats{font-size:12.5px;color:var(--muted);margin:10px 0}
+.ntp-stats b{color:var(--ink);font-weight:600}
+.ntp-btns{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.ntp-btns .btn{height:32px;padding:0 14px;font-size:13px}
+.ntp-tally{min-height:1.6em;font-size:12.5px;color:var(--body);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+@media (max-width:640px){.ntp-ctrl{grid-template-columns:1fr}.ntp-row{grid-template-columns:minmax(70px,110px) minmax(0,1fr) 50px}}
 .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12px;line-height:1.45;padding:7px 10px;border-radius:8px;white-space:nowrap;opacity:0;transform:translate(-50%,-110%);transition:opacity .08s;z-index:5}
 .tip.on{opacity:1}
 .tip b{font-weight:700}
@@ -322,6 +352,7 @@ a.card2:hover{border-color:var(--accent);background:var(--accent-soft)}
     <div class="grp" data-grp="concepts">
       <button aria-expanded="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z"/><path d="M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z"/></svg>Core Concepts<svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
       <ul>
+        <li><a href="#how-llms-work"><span class="dot"></span>How LLMs Work</a></li>
         <li><a href="#inference-serving"><span class="dot"></span>Inference &amp; Serving</a></li>
         <li><a href="#context-engineering"><span class="dot"></span>Context Engineering &amp; Memory</a></li>
         <li><a href="#vector-search"><span class="dot"></span>Embeddings &amp; Vector Search</a></li>

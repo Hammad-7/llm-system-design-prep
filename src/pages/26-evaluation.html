@@ -56,7 +56,7 @@ To get ±2 points at p ≈ 0.85:
 <li>With 200 cases, a jump from 85% to 87% after a prompt change is noise. Don't ship (or roll back) on it.</li>
 <li>Compare versions <strong>on the same cases</strong> and look at the paired differences (cases that flipped from pass to fail and vice versa), using a paired test such as McNemar's. Paired comparisons detect much smaller real differences than comparing two independent percentages.</li>
 </ul>
-<p>Non-determinism adds variance too: run each case several times (lowering temperature reduces but does not eliminate variance on hosted APIs) for flaky behaviors, and report the variance. Anthropic's write-up on <a href="https://www.anthropic.com/research/statistical-approach-to-model-evals">a statistical approach to model evaluations</a> covers standard errors, clustering and paired differences in more depth.</p>
+<p>Non-determinism adds variance too: run each case several times (lowering temperature reduces but does not eliminate variance on hosted APIs; <a href="#how-llms-work">How LLMs Work</a> explains why) for flaky behaviors, and report the variance. Anthropic's write-up on <a href="https://www.anthropic.com/research/statistical-approach-to-model-evals">a statistical approach to model evaluations</a> covers standard errors, clustering and paired differences in more depth.</p>
 
 <h3>Contamination</h3>
 <p>If eval cases appear in training data (fine-tuning sets, few-shot examples in the prompt, or a public benchmark the model was trained on), scores overstate real quality. Keep eval data out of prompts and fine-tuning sets, hold out a private test set that only the eval runner can read, and be skeptical of public benchmark numbers for model selection.</p>
