@@ -43,6 +43,7 @@ Q=[
 ("Architect an AI agent system: loop, tools, memory, orchestration, safety","agent","m","Salesforce","igo","Agent loop, tool contracts, budgets, human-in-the-loop",None),
 ("Design an agentic AI system","agent","h","Anthropic","aced","Orchestration, failure modes, safety; reported for ML roles",None),
 ("Design a multi-step agent workflow (meeting scheduling, email campaigns)","agent","m","Common","fg","Workflows vs agents, durable state, confirmations",None),
+("Design an AI procurement agent: purchase request to PO, with supplier quotes, negotiation and approvals","agent","h","Common",None,"Deterministic state machine with LLM steps, policy as code, idempotent ERP writes, supplier email, negotiation limits, fraud","#design-procurement-agent"),
 ("Design a deep-research agent that searches the web and writes a cited report","agent","h","Common",None,"Orchestrator-workers, parallel subagents, citations, token cost","#design-deep-research"),
 ("Process 10K monthly uploads (payslips, IDs, references) and flag inconsistencies","agent","m","Common","igo","Document AI pipeline, validation, human review, provider downtime","#design-doc-extraction"),
 ("Send billing info to insurers automatically from doctors' patient notes","agent","h","Common","igo","Extraction, compliance, human approval, audit trail",None),

@@ -1,0 +1,307 @@
+<section class="page" id="p-design-procurement-agent" data-title="AI Procurement Agent" data-kw="procurement agent procure to pay p2p source to pay purchase request requisition intake purchase order po erp sap s/4hana ecc bapi idoc oracle coupa ariba rfq request for quote quote comparison supplier vendor master onboarding kyb negotiation agent should-cost target price walk-away envelope concession approvals delegation of authority policy as code rules engine dmn cedar opa three-way match invoice tail spend spot buy maverick spend deterministic determinism state machine workflow engine temporal durable execution idempotency outbox saga human in the loop prompt injection lethal trifecta dual llm business email compromise bank detail fraud sanctions screening separation of duties sox audit trail autonomy levels shadow mode incoterms fx">
+<div class="banner" style="--banner:#9aa7e0" data-bt="Procurement Agent" data-bs="worked example · enterprise agents"></div>
+<p class="eyebrow">Question Breakdown · Hard</p>
+<h1>Design an AI Procurement Agent</h1>
+<p class="lead">An agent that takes an employee's purchase request in plain language and carries it all the way to a purchase order and a matched invoice. It checks company policy and existing contracts, finds suppliers, requests and compares quotes, negotiates within approved limits, routes approvals, and writes everything to the company's ERP. Representative of "design an agent that runs a business process end to end", "automate procurement with AI agents" and "design a negotiation agent" prompts.</p>
+<hr class="sep">
+
+<h2>Understanding the Problem</h2>
+<p>Large companies buy everything from laptops and lab chemicals to machined parts and consulting days. Strategic categories have dedicated buyers and long-term contracts. The rest, the long tail of one-off and low-value purchases, is a mess. An engineer needs 30 docking stations for a new team, so they email procurement and wait a week. Meanwhile a buyer chases three quotes by email, retypes the winning quote into the ERP and forwards an approval chain. Companies either outsource this work or let it happen outside policy ("maverick spend"). They want an agent that does the buyer's routine work. It should understand the request, buy from a contract when one exists and otherwise run a quick competitive quote. Then it should negotiate, get approvals, create the PO in the ERP, and close the loop when the invoice arrives.</p>
+<p>It sounds like "an agent with some tools", but four things make it a hard design problem:</p>
+<ul>
+<li><strong>It spends real money and makes commitments.</strong> A purchase order is a legal document. An email to a supplier can't be unsent, and in many jurisdictions an email exchange can form a binding contract. A chatbot that is wrong 2% of the time is annoying. An agent that over-commits 2% of the time is a liability.</li>
+<li><strong>It runs for days and mostly waits.</strong> Suppliers answer in hours or days, approvers go on holiday, and deliveries take weeks. A case is a long-running, mostly sleeping process. It has to survive deploys, crashes and provider outages without ever sending anything twice.</li>
+<li><strong>The rules are exact; the inputs are messy.</strong> Approval limits, competitive-bid rules and sanctions checks each have one right answer, and auditors test them. The requests, quotes and invoices those rules apply to arrive as free text, email threads, PDFs and spreadsheets. The design lives on the boundary between the two.</li>
+<li><strong>Half the inputs come from outside, and some are hostile.</strong> Supplier emails and attachments are untrusted text. They flow into a system that holds budgets and competitors' prices and can send email and create payables. That is the <a href="#guardrails-security">lethal trifecta</a>, and the fraudsters who already target accounts-payable teams with fake bank-detail changes will target the agent too.</li>
+</ul>
+<div class="callout"><span class="ci"></span><p>The interviewer wants to know whether you build a <strong>deterministic process with LLMs at the edges</strong> or one autonomous agent holding an ERP API key. The strong answer: the LLM <em>reads</em> (requests, emails, PDFs) and <em>writes</em> (questions, emails, explanations). Code <em>decides</em> which channel, which approvals, which supplier wins and what number to offer. Code also <em>acts</em>, creating POs and sending emails through idempotent, audited commands. People approve whatever policy says they must.</p></div>
+<div class="callout info"><span class="ci"></span><span class="ct">Fundamentals this question exercises</span><ul>
+<li><strong>Workflows vs agents:</strong> a state machine owns the control flow, and bounded agents work inside its states (<a href="#agents-tool-use">Agents, Tools &amp; MCP</a>).</li>
+<li><strong>Structured outputs and validation:</strong> schemas, enums, IDs taken only from tool results, deterministic checks on every value.</li>
+<li><strong>Managing non-determinism:</strong> decide in code, record model outputs as events, pin model and prompt versions (<a href="#how-llms-work">How LLMs Work</a>).</li>
+<li><strong>Durable execution and exactly-once effects:</strong> timers, signals, outbox, idempotency keys, sagas.</li>
+<li><strong>Injection-resistant architecture:</strong> the lethal trifecta, quarantined readers, narrow egress, least privilege enforced outside the model (<a href="#guardrails-security">Guardrails &amp; Security</a>).</li>
+<li><strong>Retrieval over enterprise data:</strong> hybrid search over catalogs, contracts and the vendor master (<a href="#rag-deep-dive">RAG in Depth</a>).</li>
+<li><strong>Document extraction:</strong> quotes and invoices into schemas, with a source for every value (<a href="#design-doc-extraction">Document Extraction</a>).</li>
+<li><strong>Evals and staged autonomy:</strong> per-step eval sets, an adversarial simulator, shadow mode before autonomy (<a href="#evaluation">Evaluation</a>).</li>
+</ul></div>
+
+<h3>Functional Requirements</h3>
+<ol>
+<li>Employees should be able to submit purchase requests in natural language (web, Slack or Teams, email, with attachments). The agent turns each one into a complete, structured requisition and asks only for what's missing.</li>
+<li>The agent should pick the buying channel the company's policy requires: a catalog item, an existing contract or preferred supplier, or a competitive request for quotes (RFQ).</li>
+<li>For RFQs, the agent should select and contact suppliers, collect and normalize their quotes, negotiate within approved limits, and recommend an award with its reasoning.</li>
+<li>Approvals should follow the company's delegation-of-authority rules. Once approved, the agent creates the purchase order in the customer's ERP and sends it to the supplier.</li>
+<li>The agent should track the order to delivery, match the invoice against the PO and the goods receipt, and route exceptions to people.</li>
+</ol>
+<p><strong>Below the line:</strong> executing payments (that stays in the payment run owned by accounts payable and treasury), strategic sourcing events and long-term contract negotiations (the agent prepares the analysis and a negotiation brief while a category manager leads; see deep dive 5), contract drafting, and direct-materials planning (MRP).</p>
+
+<h3>Non-Functional Requirements</h3>
+<ol>
+<li><strong>Correct controls:</strong> zero violations of the deterministic rules: approval limits, competitive-bid thresholds, blocked or sanctioned suppliers, separation of duties. These are not "mostly right" metrics.</li>
+<li><strong>Bounded commitments:</strong> nothing reaches a supplier that commits the company beyond approved limits. At launch, nothing reaches a supplier without a person's sign-off at all; autonomy is earned per tenant and category (deep dive 9).</li>
+<li><strong>Durability, exactly-once effects:</strong> cases live for days to weeks and survive crashes, deploys and outages. No duplicate POs, no duplicate supplier emails, no lost replies.</li>
+<li><strong>Auditability:</strong> every decision and action is attributable (to the agent, a person or a system) and explainable ("rule DOA-3 required the department head"). It can also be reproduced from the record months later, for internal audit and SOX testing.</li>
+<li><strong>Latency:</strong> intake is conversational: first token in under ~2 s, a complete draft requisition in under ~30 s. Everything after intake is asynchronous and measured in hours, and people dominate that time.</li>
+<li><strong>Scale:</strong> 50 enterprise tenants, 5M purchase requests a year, about 100K supplier emails a day (math below).</li>
+<li><strong>Integration and tenancy:</strong> runs on top of each customer's ERP or procurement suite (SAP, Oracle, Coupa, Ariba…), which stays the system of record. Strict tenant isolation, regional data residency, SSO, and no training on customer data.</li>
+</ol>
+
+<h3>Back-of-the-envelope</h3>
+<pre><code><span class="c">// Requests</span>
+5M purchase requests/year ÷ 250 business days   ≈ 20K/day
+business hours only, across time zones          → peak ≈ <span class="k">5 requests/s</span>
+
+<span class="c">// Channel mix (an assumption; it varies a lot by customer)</span>
+60% catalog or existing contract  → no sourcing needed
+25% competitive quote (RFQ)       → 5K RFQs/day
+15% handed to a human buyer       → strategic, complex services, out of policy
+
+<span class="c">// Supplier email</span>
+5K RFQs × 4 suppliers × ~5 messages (RFQ, reminder, reply, counter, confirmation)
+  ≈ 100K emails/day ≈ 1.2/s on average
+
+<span class="c">// Open cases: the number that sizes the orchestrator</span>
+20K new cases/day × ~30 business days until the invoice is matched
+  ≈ <span class="k">600K open cases</span>, nearly all asleep on a timer or waiting for a reply
+
+<span class="c">// Model cost (Sonnet 5.5 list: $2/M in, $10/M out, cache reads $0.10/M; check pricing)</span>
+intake: ~8 calls × 8K tokens (5K of it a cached prefix), ~300 out each
+  24K uncached × $2/M + 40K cached × $0.10/M + 2.4K out × $10/M   ≈ $0.08
+RFQ: 4 suppliers × (~2.5 replies classified and extracted, ~1.5 drafts)
+  + award memo                                                    ≈ $0.40
+invoice extraction                                                ≈ $0.02
+20K × $0.08 + 5K × $0.40 + 20K × $0.02  ≈ $4K/day  ≈ <span class="k">$0.20 per request</span></code></pre>
+<div class="callout"><span class="ci"></span><p>Say this out loud: "This is a workflow problem, not a throughput problem. There are 600K open cases, a handful of events per second, and about 20 cents of model cost per request. An hour of a buyer's time costs more than the model bill for a hundred requests. What can actually sink this product is a wrong PO, a leaked walk-away price or a fraudulent bank change. So I'll spend the deep dives on correctness and control, not on GPUs."</p></div>
+
+<h2>The Set Up</h2>
+<h3>Core Entities</h3>
+<ul>
+<li><strong>Tenant and policy pack</strong>: the customer's rules as versioned data: the approval matrix (delegation of authority), channel rules, competitive-bid thresholds, preferred and blocked suppliers, the category taxonomy, autonomy levels.</li>
+<li><strong>Requisition</strong>: the requester, the original text and attachments, and the structured fields: line items (description, quantity, unit of measure, specs), need-by date, ship-to, cost center, GL account, category, estimated value and currency. Each field records where it came from: the user said it, a lookup found it, or the model inferred it.</li>
+<li><strong>Case</strong>: the workflow instance for one request: current state, autonomy level, the policy version it was evaluated against, and an append-only event history.</li>
+<li><strong>Supplier</strong>: mirrors the ERP vendor master: vendor ID, legal entity, tax IDs, verified contacts and email domains, categories, verification status (sanctions, tax ID, bank account), performance history.</li>
+<li><strong>Contract and catalog item</strong>: agreed prices, price breaks, validity dates, terms.</li>
+<li><strong>RFQ and Quote</strong>: one RFQ per case and one quote per supplier per round. Each quote holds line items with unit price, currency, incoterm, lead time, payment terms and validity. Every value points back to the email or PDF region it came from.</li>
+<li><strong>Negotiation envelope</strong>: target, walk-away, allowed levers, maximum rounds, who approved it, expiry.</li>
+<li><strong>Outbound message</strong>: thread, recipient, rendered body, validation results, idempotency key, send status.</li>
+<li><strong>Approval, PO, goods receipt, invoice</strong>: the PO and invoice live in the ERP; the case stores their ERP document numbers.</li>
+<li><strong>Audit event</strong>: actor, action, inputs (stored or referenced by hash), outputs, model and prompt version, policy version, timestamp.</li>
+</ul>
+<div class="callout warn"><span class="ci w"></span><p>Store money as a fixed-point decimal plus an ISO 4217 currency code. Never use a float, and never leave an amount only as text in a prompt. Unit prices can need more than two decimals (screws at $0.0125 each). The model reads "1.234,50 €" off a German quote; code turns it into <code>(1234.50, EUR)</code> and does every sum, conversion and comparison after that.</p></div>
+
+<h3>API</h3>
+<pre><code>POST /requests                 { text, channel, attachments[] }
+     → { requestId, draft: Requisition, questions[] }        <span class="c">// streamed</span>
+POST /requests/{id}/messages   { text }                      <span class="c">// answer the agent's questions</span>
+POST /requests/{id}/submit     { requisitionVersion }
+GET  /requests/{id}            → { state, requisition, timeline[], waitingOn, nextStep }
+
+GET  /tasks?assignee=me        → approvals, envelope sign-offs, exceptions
+POST /tasks/{id}/decision      { decision: "approve"|"reject"|"edit", payloadHash, comment }
+POST /cases/{id}/takeover      <span class="c">// a buyer takes over the supplier thread</span>
+
+PUT  /tenants/{id}/policy      { rules, effectiveFrom } → { version, dryRunDiff }
+
+POST /inbound/email            <span class="c">// mail provider webhook: raw MIME + SPF/DKIM/DMARC results</span>
+POST /inbound/erp              <span class="c">// PO confirmations, goods receipts, posted invoices</span></code></pre>
+<p>Two fields are deliberate. <code>payloadHash</code> binds an approval to the exact version the approver saw. If negotiation later moves the price beyond a tolerance, the approval no longer matches and the case asks again. <code>dryRunDiff</code> shows how a policy change would have routed the last 90 days of cases before the change goes live.</p>
+
+<h2>High-Level Design</h2>
+<p>One running example: a requester writes <em>"Need 30 USB-C docks for the new Austin data team by the 15th, the ones IT usually buys."</em> Every request becomes a <strong>case</strong> that moves through a fixed lifecycle:</p>
+<figure class="dg" data-diagram="design-procurement-agent-lifecycle"></figure>
+
+<h3>1) Turning a request into a requisition</h3>
+<p>The <strong>intake agent</strong> runs a short conversation with tools, capped at a few turns. All of its tools are read-only:</p>
+<ul>
+<li><code>search_catalog</code> and <code>search_contracts</code>: hybrid search over the tenant's catalogs and contracts, synced from the ERP. "The ones IT usually buys" resolves to a real catalog item ID instead of a model guess.</li>
+<li><code>lookup_requester</code>: cost center, location and manager, from the HR system and identity provider.</li>
+<li><code>price_history</code>: what the company paid for this item or category recently, used to estimate the value.</li>
+<li><code>classify_category</code>: maps the request to the tenant's category tree (or a standard taxonomy such as UNSPSC), with a confidence and alternatives.</li>
+</ul>
+<p>The agent returns the requisition in a strict JSON schema:</p>
+<pre><code>Requisition {
+  lines: [{ description, quantity: decimal, uom: "EA"|"BOX"|"HR"|…,
+            catalogItemId?: string,       <span class="c">// must come from a search result in this run</span>
+            specs?: string }],
+  needBy: date, shipTo: locationId, costCenter: string,
+  category: { code, confidence, alternatives: [code] },
+  justification: string,
+  provenance: { [field]: "user" | "lookup" | "inferred" }
+}</code></pre>
+<p>Then code validates it. Does the cost center exist, and may this requester charge it? Are the quantities positive and the dates in the future? Did the catalog item ID appear in a tool result in this conversation (so the model can't invent one)? The estimated value is quantity × unit price, computed in code. Missing required fields become questions, and the agent looks up what it can before asking. In the example, the search finds the dock IT standardizes on, but the contract with the usual reseller expired last month. The requester confirms the draft: 30 × dock model X, need-by date resolved to a real date, Austin office, their cost center, estimated $5,400.</p>
+
+<h3>2) The policy engine picks the path</h3>
+<p>The <strong>policy engine</strong> evaluates the validated requisition against the tenant's policy pack and returns three things. The first is the channel: catalog, contract, RFQ or human buyer. The second is the required checks: budget, supplier status, and competitive bids (say, three quotes above $5,000). The third is the approval chain: say, manager up to $5K, plus department head up to $50K, plus the CFO above that, plus IT security for anything that installs software. The engine is a pure function of (requisition facts, policy version). It gives the same answer every time, can be unit-tested, explains itself rule by rule, and can be replayed against historical cases. No LLM is involved in this step. In the example: no valid contract and $5,400 above the bid threshold, so the channel is RFQ with at least three quotes, and the manager and department head approve.</p>
+
+<h3>3) Sourcing: RFQs, quotes and comparison</h3>
+<ol>
+<li><strong>Pick suppliers.</strong> Start from the vendor master: suppliers approved for this category and region, ranked by past price, delivery and quality. The agent suggests new suppliers (found by web search) only when too few approved ones qualify. A new supplier has to pass onboarding (deep dive 6) before it can receive a PO.</li>
+<li><strong>Send RFQs.</strong> The RFQ is a template filled from the structured requisition; the model doesn't write it freely. It contains line items, quantities, need-by date, delivery terms, a response deadline, the tenant's standard terms, and a line saying nothing is binding until a purchase order is issued. Each supplier gets a unique reply-to address that identifies the case and the supplier.</li>
+<li><strong>Receive replies.</strong> The inbound pipeline verifies the sender and threads the message to its case. It then classifies the message (quote, question, decline, out-of-office, partial quote) and extracts quotes into the Quote schema. PDF and spreadsheet attachments go through the <a href="#design-doc-extraction">document extraction pipeline</a>.</li>
+<li><strong>Compare.</strong> Code puts every quote on the same basis: currency at the policy's dated rate, units, delivery cost from the incoterm, payment terms, and lead time against the need-by date. It then scores each quote with the tenant's weights. The LLM writes the recommendation memo from those numbers, and every number in the memo is checked against the computed table.</li>
+</ol>
+
+<h3>4) Negotiation within an envelope</h3>
+<p>If the best eligible quote is above target, the agent can run one or two rounds of negotiation by email inside an <strong>envelope</strong>: a target, a walk-away and the allowed levers. Code computes the envelope from price history, contracts and competing quotes, and a person approves it. Deep dive 5 shows how the model drafts these emails without ever seeing the walk-away price.</p>
+
+<h3>5) Approval and the purchase order</h3>
+<p>The approval chain from step 2 runs as tasks in a <strong>task inbox</strong>, and also as Slack or Teams cards with signed, single-use action links. Each approver sees the requisition, the quote comparison, the recommendation and the policy reasons for their step. After the last approval, the <strong>connector layer</strong> creates the PO in the ERP with an idempotency key and reads back the ERP's PO number. It then sends the PO to the supplier, through the ERP's own output channel or by email.</p>
+
+<h3>6) Delivery, receipt and invoice</h3>
+<p>The case sleeps until the ERP reports a goods receipt (or, near the delivery date, the agent asks the requester "did the docks arrive?") and an invoice. Invoice fields are extracted, or come from the ERP's own invoice capture. A <strong>three-way match</strong> in code then compares PO, receipt and invoice line by line within tolerances: for example, price within 2% or $50, and quantity no more than was received. Matched invoices go to the payment run. Exceptions go to accounts payable with a model-written explanation of what doesn't match.</p>
+<figure class="dg" data-diagram="design-procurement-agent-final"></figure>
+<p>Everything hangs off the <strong>case orchestrator</strong>, a durable workflow engine that owns the state machine. LLM work happens in stateless agent services that the orchestrator calls as activities. Deterministic services (policy, pricing, matching) are plain code. The <strong>connector layer</strong> is the only component that can change anything outside the system: ERP documents, emails, verification requests.</p>
+
+<h2>Potential Deep Dives</h2>
+<h3>1) Where should the LLM sit: one agent, or a workflow?</h3>
+<div class="sol bad"><span class="sl">Bad Solution</span><h5>One autonomous agent with every tool</h5><p><span class="lbl">Approach:</span> the system prompt holds the procurement policy, the tools include <code>create_po</code>, <code>send_email</code> and <code>search_web</code>, and the model loops until it decides the request is done.</p><p><span class="lbl">Challenges:</span> compliance becomes a probability. Sooner or later the model will skip the third quote or pick the wrong approver, and nothing proves it won't. One injected supplier email can steer an agent that holds <code>send_email</code> and <code>create_po</code>. Runs aren't reproducible, cost and latency per case are unbounded, and auditors have nothing they can test.</p></div>
+<div class="sol good"><span class="sl">Good Solution</span><h5>A fixed pipeline with LLM calls for extraction</h5><p><span class="lbl">Approach:</span> hard-code the procure-to-pay steps, call a model to extract the request and the quotes, and do everything else in code.</p><p><span class="lbl">Challenges:</span> fine on the happy path, but real cases branch constantly. A supplier asks a question, sends a partial quote or offers a substitute product; a requester changes the quantity halfway through. A rigid pipeline turns every branch into a human ticket, so the touchless rate stays low.</p></div>
+<div class="sol great"><span class="sl">Great Solution</span><h5>A deterministic state machine with bounded agents inside the states</h5><p><span class="lbl">Approach:</span> the case lifecycle (intake → policy → sourcing → negotiation → approval → PO → receipt → invoice) is an explicit state machine in a durable workflow engine. Inside a state, a narrowly scoped agent or a single LLM call handles the messy part. It gets only the tools that state needs and returns a typed result. Code decides transitions from those typed results, never from the model saying "done". Agents may <em>propose</em> any action; only code <em>commits</em> one. The intake agent has read-only tools. The email components can classify, extract and draft but not send. Nothing that reads untrusted supplier text has a write tool.</p><p><span class="lbl">Challenges:</span> more design up front (states, schemas, events), and every state needs an explicit "I'm not sure" exit that routes to a person with context, instead of letting a model improvise. That exit is a feature.</p></div>
+<div class="tbl"><table>
+<thead><tr><th>Decision</th><th>Decided by</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>What did the requester ask for?</td><td>LLM with a strict schema; the requester confirms</td><td>Language understanding; the person sees the structured draft</td></tr>
+<tr><td>Which category?</td><td>LLM classifier with confidence; code checks whether the alternatives change the rules</td><td>Fuzzy, but it feeds policy, so ambiguity is escalated (deep dive 7)</td></tr>
+<tr><td>Which channel, checks and approvals?</td><td>Policy engine</td><td>Must be exact, explainable and testable</td></tr>
+<tr><td>Which suppliers to invite?</td><td>Code ranking over the vendor master; the LLM may suggest new ones</td><td>Approved-supplier rules are policy</td></tr>
+<tr><td>What does this quote say?</td><td>LLM extraction + deterministic checks</td><td>Reading documents is language work; arithmetic is not</td></tr>
+<tr><td>Which quote wins?</td><td>Code (normalized cost × tenant weights); the LLM writes the memo</td><td>Awards get audited and disputed</td></tr>
+<tr><td>What to offer next?</td><td>Code (envelope + concession schedule)</td><td>The number is the commitment</td></tr>
+<tr><td>How to word the email?</td><td>LLM, then an outbound check</td><td>Tone and clarity are language work</td></tr>
+<tr><td>Approve the spend?</td><td>People, as policy requires</td><td>Accountability, separation of duties, SOX</td></tr>
+<tr><td>Create the PO?</td><td>Connector, after approval, idempotently</td><td>A side effect with legal weight</td></tr>
+</tbody></table></div>
+
+<h3>2) How do we make it deterministic where it has to be?</h3>
+<p>"Make it deterministic" is a requirement about <em>decisions and side effects</em>, not tokens. You can't get bit-identical output from a hosted model: batching, kernels and provider-side model updates all move it, and many current models no longer accept a temperature setting at all (see <a href="#how-llms-work">How LLMs Work</a>). You don't need it either. What you need: the same facts always produce the same decision, every decision can be explained and replayed, and every side effect happens exactly once.</p>
+<figure class="dg" data-diagram="design-procurement-agent-boundary"></figure>
+<ol>
+<li><strong>Code decides, the model proposes.</strong> Every decision that matters (channel, approvals, award, offer amount, match result) is a pure function of typed facts and a versioned rule set. The model's job is to turn messy input into those typed facts, and decisions back into words.</li>
+<li><strong>Shrink the model's output space.</strong> Use strict JSON schemas (<a href="#agents-tool-use">structured outputs</a>) and enums instead of free text. IDs must be chosen from candidates a tool returned in this run, and code checks them against that list. Numbers are extracted as strings with their source location, then parsed by code. A model can't hallucinate a supplier if it can only pick one of the five IDs it was shown.</li>
+<li><strong>Validate independently.</strong> Run deterministic checks on every model output:<ul><li>line items sum to the quoted total;</li><li>the currency is a valid code and fits the supplier;</li><li>the unit price sits within a plausible band of price history (a 10× outlier is usually a unit error: per box versus per piece);</li><li>dates parse and fall in the future.</li></ul>For high-stakes fields (price, quantity, bank details), run two independent extractions with a different prompt or model and require them to agree. For labels such as category, a majority over a few samples stabilizes the answer. Anything that disagrees goes to a person.</li>
+<li><strong>Record, don't recompute.</strong> Each model call runs as an activity whose input, output, model ID and prompt version go into the case history. Retries and crash replays reuse the recorded result instead of calling the model again, so a restart can never turn "recommend supplier A" into "recommend supplier B". An audit six months later reads the record; nobody asks the model what it "would have" decided.</li>
+<li><strong>Pin and gate versions.</strong> Pin model snapshots and prompt versions per tenant. A new model or prompt is a release: it passes the eval sets and runs in shadow on live traffic before it takes over. Cases already in flight keep the versions they started with.</li>
+<li><strong>Exactly-once effects.</strong> Side effects go through an outbox with idempotency keys derived from (case, step), never from the attempt number (deep dives 3 and 8).</li>
+</ol>
+<div class="tbl"><table>
+<thead><tr><th>Step</th><th>What may vary run to run</th><th>Deterministic guard</th></tr></thead>
+<tbody>
+<tr><td>Intake</td><td>Wording and order of questions</td><td>Schema, validators, requester confirms the structured draft</td></tr>
+<tr><td>Category</td><td>The label on genuinely ambiguous items</td><td>Enum, confidence, majority vote, escalation when alternatives change the approval chain</td></tr>
+<tr><td>Quote extraction</td><td>Nothing that matters should</td><td>Schema, sum checks, price-band check, dual extraction on price and quantity</td></tr>
+<tr><td>Award memo</td><td>Prose</td><td>Every number must match the computed comparison table</td></tr>
+<tr><td>Negotiation email</td><td>Tone and phrasing</td><td>The offer comes from code; the outbound check matches every number to it</td></tr>
+<tr><td>Policy, award, three-way match</td><td>Nothing</td><td>Pure functions, versioned rules, unit tests, replay</td></tr>
+</tbody></table></div>
+<div class="callout"><span class="ci"></span><p>A line worth using in the interview: <strong>"I don't need the model to be deterministic. I need the system to be."</strong> Model outputs are recorded <em>inputs</em> to deterministic code, never decisions in their own right.</p></div>
+
+<h3>3) How do we write to the customer's ERP?</h3>
+<div class="sol bad"><span class="sl">Bad Solution</span><h5>Computer use or RPA in the ERP's screens</h5><p><span class="lbl">Challenges:</span> slow and brittle (one UI change breaks every customer at once), hard to make idempotent, and the agent needs a human-like login with broad rights. Auditors see a "user" clicking through purchasing screens at 3 a.m.</p></div>
+<div class="sol good"><span class="sl">Good Solution</span><h5>The agent calls ERP APIs directly as tools</h5><p><span class="lbl">Approach:</span> <code>create_po</code> maps straight onto the ERP's purchase order API.</p><p><span class="lbl">Challenges:</span> every customer's ERP is customized: mandatory custom fields, plant codes, purchasing organizations, release strategies, tax codes. Tool schemas differ per tenant, and the model ends up guessing field values. Most ERP create endpoints aren't idempotent, so a timeout followed by a retry creates two POs. And the model now holds write credentials.</p></div>
+<div class="sol great"><span class="sl">Great Solution</span><h5>A canonical model behind a connector layer: commands, not tool calls</h5><p><span class="lbl">Approach:</span></p><ul><li><strong>Canonical model, per-ERP adapters.</strong> Cases work with one internal model (requisition, PO, receipt, invoice). An adapter per ERP maps it to the customer's system:<ul><li>SAP S/4HANA through its OData APIs;</li><li>older SAP ECC through BAPIs such as <code>BAPI_PO_CREATE1</code> or IDocs;</li><li>Oracle Fusion, Coupa and Ariba through their REST APIs.</li></ul>Each tenant has mapping config for custom fields, plants, purchasing organizations and tax codes. Field values come from synced master data and mapping rules, never from the model.</li><li><strong>Commands through an outbox.</strong> The orchestrator emits a <code>CreatePO</code> command with an idempotency key (case ID + step). The connector writes the case ID into a reference field on the PO. Before any retry, it searches the ERP for a PO carrying that reference ("check, then create"), because a timeout doesn't tell you whether the first attempt landed.</li><li><strong>Validate before writing.</strong> Use the ERP's own test-run or validation mode where it exists, plus the tenant's mapping checks, so most errors surface before approval rather than after.</li><li><strong>Synced read models.</strong> Vendor master, contracts, catalogs, cost centers, budgets and open POs are synced into local read models: change feeds where the ERP has them, periodic deltas otherwise. The agent's tools read those copies, so they never hammer the ERP, and they keep working during its maintenance windows.</li><li><strong>The ERP stays the system of record.</strong> A daily reconciler compares case state with ERP state. When a person changed or cancelled the PO in the ERP, or posted an invoice by hand, the reconciler updates the case instead of fighting the ERP.</li><li><strong>Least privilege.</strong> Each tenant's connector uses a dedicated technical user that can create POs and read master data, and nothing more. It cannot change vendor bank details or post payments. Computer use stays a last resort for screens with no API, behind the same command interface, with screenshots in the audit log.</li></ul><p><span class="lbl">Challenges:</span> onboarding a customer is mostly mapping work, so plan for it: a sandbox ERP environment, plus a test suite that replays real historical POs in validation mode. Some ERPs post documents asynchronously or in batches, so "PO requested" and "PO confirmed" are separate case states.</p></div>
+
+<h3>4) How do we handle supplier email?</h3>
+<p>Email is the only API most suppliers have. It is asynchronous, unstructured, slow and sometimes hostile. The pipeline:</p>
+<ul>
+<li><strong>Addressing and threading.</strong> Each RFQ goes out from a per-tenant sending domain with a unique reply-to address per case and supplier, an opaque, revocable token such as <code>q-7f3k9@buy.customer.example</code>. Threading tries that address first, then the <code>In-Reply-To</code>/<code>References</code> headers, then sender plus subject. Anything that matches nothing goes to a human queue; it is never guessed into a case.</li>
+<li><strong>Verify the sender.</strong> Check the SPF, DKIM and DMARC results, and check that the sender's domain matches the supplier's verified domain in the vendor master. A reply from a lookalike domain (<code>acme-supp1y.com</code>) is flagged, never processed as a quote.</li>
+<li><strong>Classify, then extract.</strong> A small model classifies intent: quote, partial quote, question, decline, out-of-office, counter-offer, unrelated. Quotes go to extraction: the email body plus attachments (PDF, XLSX, sometimes a photo of a printed quote) into the Quote schema, with a source pointer for every value.</li>
+<li><strong>Normalize in code</strong> (example below). FX comes from the dated rate table the policy names, usually the ERP's. Units are converted (box of 10 vs each). Incoterms adjust the price: an EXW price needs freight added before it can be compared with a delivered (DDP) price. Payment terms count too ("2/10 net 30" is a 2% discount for paying within 10 days, about 37% annualized). Code also checks validity dates and lead time against the need-by date.</li>
+<li><strong>Wait the way a good buyer would.</strong> Each supplier gets durable timers. A reminder goes out after two business days in the supplier's time zone and holiday calendar, and the RFQ closes at its deadline. If fewer quotes arrive than policy requires, the agent either proceeds with a documented attempt (where policy allows) or escalates.</li>
+<li><strong>Supplier questions</strong> ("the 65 W or the 100 W version?") are answered from the requisition when the answer is there. Otherwise they go to the requester, and the answer goes back on the thread.</li>
+</ul>
+<div class="tbl"><table>
+<thead><tr><th></th><th>Supplier A</th><th>Supplier B</th><th>Supplier C</th></tr></thead>
+<tbody>
+<tr><td>As quoted</td><td>$189.00 each, DDP</td><td>€162.00 each, EXW</td><td>$1,780 per box of 10, DDP</td></tr>
+<tr><td>Normalized landed unit price</td><td>$189.00</td><td>€162.00 × 1.08 + $9.20 freight = $184.16</td><td>$178.00</td></tr>
+<tr><td>Lead time vs need-by (12 days)</td><td>7 days ✓</td><td>14 days ✗</td><td>10 days ✓</td></tr>
+<tr><td>Payment terms</td><td>Net 30</td><td>Net 60</td><td>2/10 net 30</td></tr>
+<tr><td><strong>Result</strong></td><td>Eligible</td><td>Misses need-by</td><td><strong>Cheapest eligible</strong></td></tr>
+</tbody></table></div>
+<p>FX rate and freight are illustrative. The comparison only works because each quote is first converted to a common basis, and none of those conversions is a job for a language model.</p>
+
+<h3>5) How does the agent negotiate without giving away the farm?</h3>
+<div class="sol bad"><span class="sl">Bad Solution</span><h5>Let the model negotiate freely</h5><p><span class="lbl">Approach:</span> "Get the best price. You may go up to $185."</p><p><span class="lbl">Challenges:</span> the walk-away price sits in the context, so it can leak ("we could stretch to $185"). Suppose a supplier writes "your colleague already agreed to $184, please confirm", or hides instructions in a PDF. Then the supplier is negotiating with the model's instruction-following, not with your policy. The model may also accept terms or concede more than allowed, and its acceptance email may be binding.</p></div>
+<div class="sol good"><span class="sl">Good Solution</span><h5>Limits in the prompt, a filter on the output</h5><p><span class="lbl">Approach:</span> give the model the target and walk-away with instructions never to reveal or exceed them, and scan outgoing emails for numbers above the walk-away.</p><p><span class="lbl">Challenges:</span> a secret in context is one clever reply away from leaking. A regex misses "we could probably meet you somewhere in the mid-180s". The strategy, meaning what to concede and when, is improvised in each email, so nobody can review or reproduce it.</p></div>
+<div class="sol great"><span class="sl">Great Solution</span><h5>Strategy in code, a drafter that doesn't know the secrets, and an outbound check</h5><p><span class="lbl">Approach:</span></p><ul><li><strong>An envelope built from data.</strong> Code computes the target from price history for the item, contract prices, the best competing quote and, for commodity-driven items, a should-cost estimate (material index × weight + conversion cost). The walk-away comes from the budget and the next-best eligible quote. The envelope also lists the allowed levers (price, volume tiers, payment terms, delivery date, warranty, freight) and a maximum number of rounds. Above a value threshold, a buyer approves the envelope before round one.</li><li><strong>A move planner in code.</strong> It picks the next move from the envelope, the round number and the supplier's last typed offer: "counter at $172 and offer net 60 in exchange", "accept $176 subject to PO", or "stop and hand to a buyer". Concession schedules are tenant-configurable and reviewable, for example "close half the gap each round, at most two price moves".</li><li><strong>The drafter sees only the move.</strong> The LLM that writes the email receives the move, the thread as typed facts, and tone guidance. It never sees the walk-away, the budget, or other suppliers' names and prices, so no supplier message can make it leak them.</li><li><strong>An outbound check.</strong> A separate extraction call pulls every number, date and commitment out of the draft, and they must match the move exactly. The check blocks acceptance language unless the move is "accept", requires the "subject to purchase order" clause, and confirms the recipient is the RFQ's verified contact. A failed draft is redrafted once, then goes to a person.</li><li><strong>Typed offers in.</strong> Supplier replies pass through the quarantined extractor (deep dive 6) and arrive as typed offers. The planner never reads raw supplier text.</li><li><strong>Confidentiality.</strong> The agent may say "you are not the most competitive offer". It never quotes a competitor's name or price: many RFQs promise suppliers confidentiality, and passing on exact prices can breach it. Across tenants, one customer's negotiated prices never inform another customer's envelope unless contracts explicitly allow aggregated, anonymized benchmarks. Anything else is a confidentiality breach and an antitrust risk.</li></ul><p><span class="lbl">Challenges:</span> a rigid planner negotiates like a rigid person. Let buyers tune schedules per category. When a supplier proposes something outside the envelope's levers (a substitute product, a bundle, a framework deal), hand the thread to a buyer.</p></div>
+<figure class="dg" data-diagram="design-procurement-agent-negotiation"></figure>
+<p>For strategic negotiations (a multi-million annual contract, a supplier's index-linked price increase), the agent <strong>prepares and a person negotiates</strong>. The brief pulls together several things:</p>
+<ul>
+<li>the supplier's classified spend history;</li>
+<li>price against the relevant indices and a should-cost model ("you pay $4.80/kg, the index-implied cost is $4.00");</li>
+<li>contract terms that matter: a missing index clause, an auto-renewal in 90 days, a liability cap below policy;</li>
+<li>suggested levers with their estimated value.</li>
+</ul>
+<p>As everywhere else, code computes every number and links it to its source, and the LLM writes the narrative around them.</p>
+<div class="callout"><span class="ci"></span><p>The safest place for a secret is outside the model's context. <strong>A model can't leak a walk-away price it never saw</strong>, whatever the supplier writes.</p></div>
+
+<h3>6) How do we defend against prompt injection and fraud?</h3>
+<p>A supplier email brings all three legs of the trifecta together. The <em>private data</em> is budgets, competing quotes, walk-away prices and bank details. The <em>untrusted content</em> is supplier emails, attachments, and websites read during supplier discovery. The <em>external communication</em> is outbound email and PO creation. The architecture has to keep them apart (see <a href="#guardrails-security">Guardrails &amp; Security</a>):</p>
+<ul>
+<li><strong>Quarantine untrusted text.</strong> The component that reads supplier content has no tools, sees no secrets, and outputs only a typed schema (intent, offer fields, questions). This is the dual-LLM pattern. Downstream components (planner, drafter, policy) consume typed fields, never the raw text. The worst an injection can do is produce a wrong field value, and that value still has to pass validation, the envelope and the planner.</li>
+<li><strong>Typed fields are still attacker-controlled.</strong> A "question" field can carry instructions. Questions are answered from the requisition or routed to a person, never executed. Free text that does reach a drafter is clearly delimited, and the drafter has no tools.</li>
+<li><strong>Narrow egress.</strong> Outbound recipients must be the verified contact for this RFQ. No arbitrary attachments. A data-loss check blocks other suppliers' names and prices and internal budget figures.</li>
+<li><strong>Bank details never change by email.</strong> Payment details change only through a supplier-maintenance workflow in the ERP vendor master. The change is verified out of band, by calling a number already on file (not the one in the email), and approved by someone other than the requester. The agent's technical user has no permission to edit bank details at all. An email saying "we've changed banks" becomes a fraud-check task, not an update.</li>
+<li><strong>Supplier onboarding (KYB).</strong> Every new supplier gets these checks:<ul><li>legal entity verification;</li><li>tax ID validation (EU VIES for VAT numbers, IRS TIN Matching in the US);</li><li>sanctions screening against the OFAC, EU and UN lists, re-run on a schedule;</li><li>bank account ownership verification;</li><li>a duplicate check against the vendor master. The same tax ID or bank account under a different name is a classic fraud and data-quality signal.</li></ul></li>
+<li><strong>Deterministic invoice fraud signals:</strong> duplicate invoice numbers or amounts within a window, an invoice with no PO, bank details on the invoice that differ from the vendor master, a new supplier with an urgent, large first invoice.</li>
+<li><strong>Tenant isolation.</strong> Every query carries the tenant ID, enforced in the data layer (row-level security). Each tenant has its own encryption keys and search indexes. Few-shot examples and eval sets built from one tenant's data never appear in another tenant's prompts.</li>
+</ul>
+
+<h3>7) How do approvals, policy and separation of duties work?</h3>
+<ul>
+<li><strong>Policy as code.</strong> Each tenant's policy pack is versioned data, evaluated by a deterministic engine: a decision table (DMN) or a policy language such as Cedar or OPA's Rego. Every decision returns its trace: "DOA-3: IT hardware between $5K and $50K needs the department head"; "BID-1: at least three quotes above $5K".</li>
+<li><strong>Write rules with an LLM, run them without one.</strong> Customers' policies arrive as PDFs. A model can draft rules from the PDF, but a procurement admin reviews them. Before the new version goes live, it is replayed on the last 90 days of cases with a diff, such as "412 cases would have needed one more approval". At runtime the engine never calls a model.</li>
+<li><strong>Where the model touches policy.</strong> The category and the estimated value are inputs that change which rules apply. Suppose the classifier's top alternatives lead to different approval chains ("laptop" versus "software license", which needs IT security). Then take the stricter path or ask the requester. Measure classifier accuracy specifically on these rule-changing boundaries, not just overall.</li>
+<li><strong>Split purchases.</strong> Look for requests from the same requester or cost center, for the same supplier or category, within a window (say 30 days) whose total crosses a threshold that none crosses alone. Route them as one.</li>
+<li><strong>Separation of duties.</strong> Requesters can't approve their own requests. The agent can never approve anything. Whoever onboards a supplier can't approve its first payment. Approver identity comes from SSO, and action links are signed, single-use and bound to the requisition's version hash. If a later step changes the price beyond the tolerance (say +5% or +$500), the approval is void and requested again.</li>
+<li><strong>Delegation and escalation.</strong> Out-of-office delegation and "escalate after N business days" come from the policy pack, and every escalation is logged.</li>
+</ul>
+<div class="callout warn"><span class="ci w"></span><p>Public companies test procurement controls (approvals, separation of duties, vendor master changes) as part of SOX. Expect auditors to test the agent the same way they test a person's access. Least privilege that is <em>enforced in the ERP</em> beats any instruction in a prompt: an agent whose technical user cannot edit bank details cannot be talked into editing them.</p></div>
+
+<h3>8) How do we run cases that last for weeks?</h3>
+<ul>
+<li><strong>A durable workflow engine.</strong> Run one workflow per case in an engine such as Temporal (see <a href="#agents-tool-use">durable execution</a>). Workflow code is deterministic and holds the state machine. Model calls, emails and ERP writes are activities with timeouts and retry policies. Inbound emails, approvals and ERP events arrive as signals, and supplier deadlines and reminders are durable timers. 600K sleeping cases cost almost nothing.</li>
+<li><strong>Versioning cases in flight.</strong> You will deploy many times while a case is open. Use the engine's versioning (patch markers or worker versioning) so old cases keep their logic and new cases get the new one. Never silently change a running case's prompt or model.</li>
+<li><strong>Exactly-once side effects.</strong> For email, generate the Message-ID and idempotency key before sending, record "sending", let the provider dedupe on the key, then record "sent" with the provider's ID. For the ERP, check then create using the case reference (deep dive 3). Approval tasks are created idempotently per (case, step, version).</li>
+<li><strong>Compensation.</strong> Some steps need an undo. If a PO is created and the supplier declines, cancel the PO in the ERP and return to sourcing. If budget was reserved and the request is withdrawn, release it. Record each compensating action alongside its forward step (a saga).</li>
+<li><strong>An event-sourced timeline.</strong> The case history doubles as the requester's timeline ("waiting on Supplier B since Tuesday; reminder sent this morning") and as the audit trail.</li>
+</ul>
+<div class="tbl"><table>
+<thead><tr><th>Failure</th><th>Behavior</th></tr></thead>
+<tbody>
+<tr><td>LLM provider down or rate-limited</td><td>Activities retry with backoff, then fail over to a secondary model that passed the same evals; intake falls back to a form; deterministic steps are unaffected</td></tr>
+<tr><td>ERP down or in maintenance</td><td>Commands wait in the outbox; reads come from synced read models; cases show "waiting for ERP"</td></tr>
+<tr><td>Email provider outage</td><td>Outbound mail queues with idempotency keys; a reconciler polls the inbound mailbox for anything the webhook missed</td></tr>
+<tr><td>Extraction fails validation</td><td>One retry with the failed checks in the prompt, then a human task showing the document and the failures</td></tr>
+<tr><td>Worker crash mid-step</td><td>The engine replays history and reuses recorded activity results; no duplicate emails or POs</td></tr>
+<tr><td>Bad prompt or model release</td><td>Per-tenant pinning makes rollback a config change; cases that ran on the bad version are listed and re-checked</td></tr>
+<tr><td>Supplier auto-responder loop</td><td>Auto-reply detection and a cap on messages per thread stop it before it burns tokens and goodwill</td></tr>
+</tbody></table></div>
+
+<h3>9) How do we evaluate it and earn autonomy?</h3>
+<ul>
+<li><strong>Autonomy levels per tenant, category and value band:</strong><ol><li><em>Shadow:</em> the agent proposes while buyers do the work, and the two are compared.</li><li><em>Assist:</em> the agent drafts everything; a person sends and approves each step.</li><li><em>Supervised:</em> the agent acts; a person signs off envelopes and supplier-facing messages.</li><li><em>Autonomous within limits:</em> for example, catalog and contract buys plus RFQs under $10K, in categories where agent and buyer agreed on 99%+ of past cases.</li></ol>Promotion follows measured agreement with buyers, not a flag flipped during a sales call.</li>
+<li><strong>Replay history before go-live.</strong> Run the last few months of a tenant's real requests through the agent in shadow. Compare what it does with what buyers did: channel, suppliers, award, approvals.</li>
+<li><strong>Offline eval sets per step:</strong><ul><li>intake: field accuracy and number of questions asked;</li><li>category: accuracy overall and on rule-changing boundaries;</li><li>quote extraction: exact match on price, quantity, currency and unit (the bar is no <em>silent</em> errors: a validator must catch every miss);</li><li>email intent classification;</li><li>the outbound check: recall on seeded violations.</li></ul>See <a href="#evaluation">Evaluation</a>.</li>
+<li><strong>The policy engine</strong> gets unit tests and replay. 100% is the only acceptable score, and it's achievable because it's code.</li>
+<li><strong>A negotiation simulator.</strong> LLM-played suppliers take on personas: cooperative, hard-nosed, slow, confused, and adversarial (injection attempts, "your colleague already agreed"). Measure savings against target and rounds used. Leaks and envelope violations must both be zero.</li>
+<li><strong>Online metrics:</strong> touchless rate per channel, cycle time from request to PO, savings against benchmark, policy exceptions, human override rate and reasons, supplier response rate, requester satisfaction. Every override becomes a labeled example for the eval sets.</li>
+</ul>
+
+<h3>10) Where does the model cost go, and how do we cut it?</h3>
+<ul>
+<li><strong>Route by difficulty.</strong> Use a small model for email intent, out-of-office detection and category classification (Haiku 5.5 lists at $0.10/$0.50 per million tokens). Use a mid-size model for intake, extraction and drafting. Escalate to a larger one only for hard documents, such as multi-page quotes with option tables.</li>
+<li><strong><a href="#llm-caching">Prompt caching</a>.</strong> Tool definitions, the policy summary and few-shot examples form a stable prefix. On Sonnet 5.5, cache reads cost a twentieth of fresh input.</li>
+<li><strong>Batch API.</strong> Non-urgent bulk work runs at about half price: overnight classification of historical invoice lines (which feeds price history and benchmarks), contract clause extraction, supplier risk re-scoring.</li>
+<li><strong>Budgets per tenant and per case,</strong> with alerts on cost per case. A runaway thread is the usual way an agent burns money.</li>
+</ul>
+
+<h2>What is Expected at Each Level?</h2>
+<div class="levels">
+<div><h4>Mid-level</h4>A workflow with LLM extraction for requests and quotes, a policy check, an approval step, RFQs by email and POs created through ERP APIs. Keeps money math in code, has people review supplier-facing emails, and notices that supplier replies are messy and slow.</div>
+<div><h4>Senior</h4>A deterministic state machine in a durable workflow engine with bounded agents inside the states; policy as code with decision traces; recorded model outputs; idempotent ERP writes through an outbox with check-then-create; email threading, sender verification and normalization in code; a negotiation envelope computed in code; approvals bound to content hashes; the lethal trifecta named and broken with a quarantined extractor.</div>
+<div><h4>Staff+</h4>Frames the product around earned autonomy (shadow → supervised → autonomous, per category and value band) measured by agreement with buyers. Keeps secrets out of the drafter's context entirely. Treats bank-detail changes and separation of duties as SOX controls the agent's technical user physically can't violate. Plans customer onboarding as mapping work verified by replaying historical POs. Treats cross-tenant price data as a confidentiality and antitrust question. Versions policies, prompts and models with replay diffs, so customers' auditors can test the agent like any other control.</div>
+</div>
+</section>

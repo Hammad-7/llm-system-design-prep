@@ -1,5 +1,5 @@
 <section class="page" id="p-question-breakdowns" data-title="Question Breakdowns" data-kw="worked examples breakdowns how to read solutions">
-<div class="banner" style="--banner:#c79ad6" data-bt="Question Breakdowns" data-bs="twelve interviews, worked end to end"></div>
+<div class="banner" style="--banner:#c79ad6" data-bt="Question Breakdowns" data-bs="thirteen interviews, worked end to end"></div>
 <p class="eyebrow">LLM System Design · Fast Track</p>
 <h1>Question Breakdowns</h1>
 <p class="lead">Complete walkthroughs of the most common LLM system design prompts, following the delivery framework from requirements to deep dives, with what's expected at each level.</p>
@@ -26,6 +26,7 @@
 <a class="card2" href="#design-voice-agent"><span class="tag">Real-time · Hard</span><h4>Real-time Voice Agent</h4><p>Sub-second voice-to-voice: STT, LLM and TTS streaming, turn detection, barge-in, telephony and evals.</p></a>
 <a class="card2" href="#design-doc-extraction"><span class="tag">Pipeline · Medium</span><h4>Document Extraction Pipeline</h4><p>Payslips, IDs and invoices in, validated structured data out: OCR vs vision models, review queues, cost per document.</p></a>
 <a class="card2" href="#design-repo-discovery"><span class="tag">Internal search · Medium</span><h4>Internal Repo Discovery</h4><p>Natural-language search over every company repo with owners and contact: GitHub App sync, webhooks, AI enrichment, cache invalidation.</p></a>
+<a class="card2" href="#design-procurement-agent"><span class="tag">Enterprise agent · Hard</span><h4>AI Procurement Agent</h4><p>Purchase request to PO and matched invoice: a deterministic state machine with LLM steps, policy as code, ERP connectors, supplier email, bounded negotiation, fraud controls.</p></a>
 </div>
 
 <h2>Other prompts you can solve with the same building blocks</h2>
@@ -39,6 +40,9 @@
 <tr><td>Design ChatGPT's memory feature</td><td>ChatGPT + <a href="#context-engineering">Context Engineering</a></td><td>Extraction pipeline, user-visible memory store, relevance retrieval, deletion and privacy.</td></tr>
 <tr><td>Design Cursor / Windsurf (an AI IDE)</td><td>Claude Code + Autocomplete</td><td>Both latency regimes in one product: tab completions plus an agent mode; codebase indexing on the server, privacy modes.</td></tr>
 <tr><td>Design an AI code reviewer</td><td>Claude Code (headless mode)</td><td>Triggered by PR webhooks, diff-scoped context, comment precision over recall, cost per PR.</td></tr>
+<tr><td>Design an accounts-payable / invoice processing agent</td><td>Procurement Agent + Document Extraction</td><td>Starts at the invoice: extraction, three-way match with tolerances, exception routing, duplicate and bank-detail fraud checks, handoff to the payment run.</td></tr>
+<tr><td>Design an agent that negotiates with suppliers or vendors</td><td>Procurement Agent</td><td>Envelope and concession schedule in code, a drafter that never sees the walk-away, outbound checks, a simulator with adversarial suppliers.</td></tr>
+<tr><td>Design a travel or expense booking agent</td><td>Procurement Agent</td><td>Same policy-as-code and approval spine; live inventory, fares that expire in minutes and corporate cards instead of RFQs and POs.</td></tr>
 <tr><td>Design an LLM evaluation platform</td><td>LLM Gateway + <a href="#evaluation">Evaluation</a></td><td>Dataset store, runner fleet, judge pool, results warehouse, regression gates in CI.</td></tr>
 <tr><td>Design a semantic cache / token rate limiter</td><td>LLM Gateway</td><td>Narrow component designs; see <a href="#llm-caching">Caching for LLMs</a> and <a href="#gateway-reliability">Gateways &amp; Reliability</a>.</td></tr>
 </tbody></table></div>
